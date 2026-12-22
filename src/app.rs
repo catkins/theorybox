@@ -4,12 +4,35 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, rgb, Context, Entity, FontWeight, Render, Window,
+    div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent,
+    Render, Window,
 };
 
 use crate::ear_training::EarTraining;
 use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevice};
 use crate::theme;
+
+/// Computer-keyboard piano mapping: classic `A W S E D F T G Y H U J K` layout,
+/// plus the next few keys up to E5.
+const KEYBOARD_NOTES: &[(&str, u8)] = &[
+    ("a", 60), // C4
+    ("w", 61), // Db4
+    ("s", 62), // D4
+    ("e", 63), // Eb4
+    ("d", 64), // E4
+    ("f", 65), // F4
+    ("t", 66), // Gb4
+    ("g", 67), // G4
+    ("y", 68), // Ab4
+    ("h", 69), // A4
+    ("u", 70), // Bb4
+    ("j", 71), // B4
+    ("k", 72), // C5
+    ("o", 73), // Db5
+    ("l", 74), // D5
+    ("p", 75), // Eb5
+    (";", 76), // E5
+];
 
 /// App modes. More will be added later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +43,7 @@ pub enum Mode {
 pub struct TheoryBox {
     ear_training: Entity<EarTraining>,
     mode: Mode,
+    focus_handle: FocusHandle,
 
     // USB hardware state
     usb_devices: Vec<UsbMidiDevice>,
@@ -61,6 +85,7 @@ impl TheoryBox {
         };
         let midi_ports = scanner.as_ref().map(|s| s.ports()).unwrap_or_default();
         let ear_training = cx.new(|_| EarTraining::new());
+        let focus_handle = cx.focus_handle();
 
         if hardware {
             Self::spawn_usb_watcher(cx);
@@ -71,6 +96,7 @@ impl TheoryBox {
         Self {
             ear_training,
             mode: Mode::EarTraining,
+            focus_handle,
             usb_devices: Vec::new(),
             usb_error: None,
             midi_ports,
@@ -86,6 +112,9 @@ impl TheoryBox {
 
     fn spawn_usb_watcher(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            // Start watching before the initial scan so devices attached in
+            // between aren't missed.
+            let watch = nusb::watch_devices();
             match midi::scan_usb_midi().await {
                 Ok(devices) => {
                     let _ = this.update(cx, |this, cx| {
@@ -103,7 +132,7 @@ impl TheoryBox {
                 }
             }
 
-            match nusb::watch_devices() {
+            match watch {
                 Ok(mut stream) => {
                     use futures::StreamExt;
                     while let Some(event) = stream.next().await {
@@ -143,7 +172,7 @@ impl TheoryBox {
                 if fresh != last {
                     last = fresh.clone();
                     let _ = this.update(cx, |this, cx| {
-                        this.apply_port_list(fresh);
+                        this.apply_port_list(fresh, cx);
                         cx.notify();
                     });
                 }
@@ -154,13 +183,14 @@ impl TheoryBox {
 
     fn spawn_midi_drain(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(33)).await;
-            let events: Vec<MidiEvent> = match this.update(cx, |this, _| {
-                this.rx.try_iter().collect::<Vec<_>>()
-            }) {
-                Ok(events) => events,
-                Err(_) => break,
-            };
+            cx.background_executor()
+                .timer(Duration::from_millis(33))
+                .await;
+            let events: Vec<MidiEvent> =
+                match this.update(cx, |this, _| this.rx.try_iter().collect::<Vec<_>>()) {
+                    Ok(events) => events,
+                    Err(_) => break,
+                };
             for event in events {
                 let _ = this.update(cx, |this, cx| {
                     this.ear_training
@@ -178,13 +208,14 @@ impl TheoryBox {
             .unwrap_or_default()
     }
 
-    fn apply_port_list(&mut self, fresh: Vec<MidiPortInfo>) {
+    fn apply_port_list(&mut self, fresh: Vec<MidiPortInfo>, cx: &mut Context<Self>) {
         self.midi_ports = fresh;
         if let Some(port_id) = &self.listening_port {
             if !self.midi_ports.iter().any(|p| &p.id == port_id) {
                 self.listener = None;
                 self.listening_port = None;
                 self.midi_error = Some("MIDI input disconnected".into());
+                self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
             }
         }
     }
@@ -213,6 +244,7 @@ impl TheoryBox {
                 self.listener = Some(listener);
                 self.listening_port = Some(port_id.to_string());
                 self.midi_error = None;
+                self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
             }
             Err(e) => {
                 self.midi_error = Some(format!("Couldn't open MIDI port: {e}"));
@@ -225,6 +257,7 @@ impl TheoryBox {
         self.listener = None;
         self.listening_port = None;
         self.midi_error = None;
+        self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
         cx.notify();
     }
 
@@ -252,6 +285,54 @@ impl TheoryBox {
         &self.midi_ports
     }
 
+    fn note_for_key(key: &str) -> Option<u8> {
+        KEYBOARD_NOTES
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, note)| *note)
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let key = event.keystroke.key.to_lowercase();
+        match key.as_str() {
+            "1" | "2" | "3" | "4" | "5" => {
+                let index = key.parse::<usize>().unwrap_or(1) - 1;
+                self.ear_training
+                    .update(cx, |ear, cx| ear.select_progression(index, cx));
+            }
+            "n" => {
+                self.ear_training.update(cx, |ear, cx| ear.new_key(cx));
+            }
+            _ => {
+                if let Some(note) = Self::note_for_key(&key) {
+                    self.ear_training.update(cx, |ear, cx| {
+                        ear.handle_midi_event(
+                            MidiEvent::NoteOn {
+                                note,
+                                velocity: 100,
+                            },
+                            cx,
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // Release notes even if modifiers changed while the key was held,
+        // otherwise a modifier press could strand a held note.
+        let key = event.keystroke.key.to_lowercase();
+        if let Some(note) = Self::note_for_key(&key) {
+            self.ear_training.update(cx, |ear, cx| {
+                ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
+            });
+        }
+    }
+
     // ---- Rendering ----
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -266,85 +347,80 @@ impl TheoryBox {
             ("Ready", theme::ACCENT)
         };
 
-        let port_rows: Vec<_> = self
-            .midi_ports
-            .iter()
-            .enumerate()
-            .map(|(i, port)| {
-                let selected = self.listening_port.as_deref() == Some(port.id.as_str());
-                let entity = cx.entity();
-                let port_id = port.id.clone();
-                div()
-                    .id(("port", i))
-                    .debug_selector(move || format!("port-{i}"))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER
-                    }))
-                    .bg(rgb(if selected {
-                        theme::ACCENT_DIM
-                    } else {
-                        theme::SURFACE_RAISED
-                    }))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                    .active(|s| s.opacity(0.9))
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.toggle_listen(&port_id, cx));
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(rgb(if selected {
+        let port_rows: Vec<_> =
+            self.midi_ports
+                .iter()
+                .enumerate()
+                .map(|(i, port)| {
+                    let selected = self.listening_port.as_deref() == Some(port.id.as_str());
+                    let entity = cx.entity();
+                    let port_id = port.id.clone();
+                    div()
+                        .id(("port", i))
+                        .debug_selector(move || format!("port-{i}"))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(if selected {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER
+                        }))
+                        .bg(rgb(if selected {
+                            theme::ACCENT_DIM
+                        } else {
+                            theme::SURFACE_RAISED
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                        .active(|s| s.opacity(0.9))
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| this.toggle_listen(&port_id, cx));
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(8.0)).h(px(8.0)).flex_none().rounded_full().bg(
+                                    rgb(if selected {
                                         theme::SUCCESS
                                     } else {
                                         theme::TEXT_FAINT
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child(port.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(px(16.0))
-                            .text_size(px(11.0))
-                            .text_color(rgb(if selected {
-                                theme::ACCENT_BRIGHT
-                            } else {
-                                theme::TEXT_MUTED
-                            }))
-                            .child(if selected {
-                                "Active · click to stop"
-                            } else {
-                                "Click to listen"
-                            }),
-                    )
-            })
-            .collect();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(port.name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pl(px(16.0))
+                                .text_size(px(11.0))
+                                .text_color(rgb(if selected {
+                                    theme::ACCENT_BRIGHT
+                                } else {
+                                    theme::TEXT_MUTED
+                                }))
+                                .child(if selected {
+                                    "Active · click to stop"
+                                } else {
+                                    "Click to listen"
+                                }),
+                        )
+                })
+                .collect();
 
         let stop_entity = cx.entity();
         let usb_rows: Vec<_> = self
@@ -671,7 +747,7 @@ impl TheoryBox {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Play all four notes of each chord together. Click the active port to disconnect."),
+                            .child("Play all four notes of each chord together. Keys: 1–5 progression · N new key · A–K notes."),
                     ),
             )
     }
@@ -695,9 +771,14 @@ impl Render for TheoryBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.title_set {
             window.set_window_title("TheoryBox");
+            window.focus(&self.focus_handle, cx);
             self.title_set = true;
         }
         div()
+            .id("theorybox-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .flex()
             .flex_row()
             .size_full()

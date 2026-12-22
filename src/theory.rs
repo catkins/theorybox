@@ -149,7 +149,10 @@ mod tests {
         let key = Key { tonic: 10 };
         assert_eq!(key.name(), "Bb");
         assert_eq!(key.label(), "Bb major");
-        assert_eq!(key.scale_note_names(), ["Bb", "C", "D", "Eb", "F", "G", "A"]);
+        assert_eq!(
+            key.scale_note_names(),
+            ["Bb", "C", "D", "Eb", "F", "G", "A"]
+        );
         let ii = chord_in_key(&key, 1);
         let v = chord_in_key(&key, 4);
         let i = chord_in_key(&key, 0);

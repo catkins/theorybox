@@ -101,10 +101,7 @@ impl Scanner {
                 self.input
                     .port_name(p)
                     .ok()
-                    .map(|name| MidiPortInfo {
-                        id: p.id(),
-                        name,
-                    })
+                    .map(|name| MidiPortInfo { id: p.id(), name })
             })
             .collect();
         ports.sort_by(|a, b| a.name.cmp(&b.name));
@@ -301,10 +298,7 @@ mod tests {
 
     #[test]
     fn program_change_and_pressure_have_one_data_byte() {
-        let events = parse_all(&[
-            &[0xC0, 5, 0x90, 60, 100],
-            &[0xD0, 64, 0x90, 62, 100],
-        ]);
+        let events = parse_all(&[&[0xC0, 5, 0x90, 60, 100], &[0xD0, 64, 0x90, 62, 100]]);
         assert_eq!(
             events,
             vec![

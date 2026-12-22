@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure, Result};
 use gpui::{
-    point, px, rgb, size, AnyWindowHandle, AppContext, Entity, Hsla, Modifiers, MouseButton,
-    Point, Pixels, VisualTestAppContext,
+    point, px, rgb, size, AnyWindowHandle, AppContext, Entity, Hsla, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, Pixels, Point, VisualTestAppContext,
 };
 
 use crate::app::TheoryBox;
@@ -50,7 +50,7 @@ impl Sim {
         let platform = gpui_platform::current_platform(false);
         let mut cx = VisualTestAppContext::new(platform);
         let window = cx.open_offscreen_window(size(px(1200.0), px(860.0)), |_, cx| {
-            cx.new(|cx| TheoryBox::new_sim(cx))
+            cx.new(TheoryBox::new_sim)
         })?;
         let root = window.root(&mut cx)?;
         let ear = cx.update(|app| root.read(app).ear_training());
@@ -137,8 +137,7 @@ impl Sim {
             .into_iter()
             .filter(|q| q.background.as_solid() == Some(target))
             .filter(|q| {
-                q.bounds.size.width.0 as f32 / scale >= min_w
-                    && q.bounds.size.height.0 as f32 / scale >= min_h
+                q.bounds.size.width.0 / scale >= min_w && q.bounds.size.height.0 / scale >= min_h
             })
             .collect();
         matching.sort_by(|a, b| {
@@ -166,14 +165,22 @@ impl Sim {
     }
 
     fn mouse_down(&mut self, position: Point<Pixels>) {
-        self.cx
-            .simulate_mouse_down(self.window, position, MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_down(
+            self.window,
+            position,
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         self.cx.run_until_parked();
     }
 
     fn mouse_up(&mut self, position: Point<Pixels>) {
-        self.cx
-            .simulate_mouse_up(self.window, position, MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_up(
+            self.window,
+            position,
+            MouseButton::Left,
+            Modifiers::default(),
+        );
         self.cx.run_until_parked();
     }
 }
@@ -234,6 +241,36 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "releasing the black key clears held notes",
     )?;
 
+    // Computer keyboard piano: press "a" (C4), then release it.
+    let key_down = |key: &str| KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.to_string(),
+            key_char: Some(key.to_string()),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let key_up = |key: &str| KeyUpEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.to_string(),
+            key_char: Some(key.to_string()),
+        },
+    };
+    sim.cx.simulate_event(sim.window, key_down("a"));
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.ear_read(|ear| ear.held() == [60]),
+        "computer key 'a' plays C4",
+    )?;
+    sim.cx.simulate_event(sim.window, key_up("a"));
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.ear_read(|ear| ear.held().is_empty()),
+        "releasing 'a' stops C4",
+    )?;
+
     // ---- 3. Partial chord via MIDI: C Eb G held, missing Bb ----
     sim.play_chord(&[60, 63, 67]);
     sim.check(
@@ -284,9 +321,10 @@ pub fn run(out_dir: &Path) -> Result<()> {
     )?;
     sim.screenshot("07-solved")?;
 
-    // ---- 6. Switch progression (resets progress) ----
+    // ---- 6. Switch progression via keyboard shortcut (resets progress) ----
     sim.release_chord(&[58, 62, 65, 69]);
-    sim.update_ear(|ear, cx| ear.select_progression(2, cx));
+    sim.cx.simulate_keystrokes(sim.window, "3");
+    sim.cx.run_until_parked();
     sim.check(
         sim.ear_read(|ear| {
             ear.progression_index() == 2
@@ -295,17 +333,18 @@ pub fn run(out_dir: &Path) -> Result<()> {
                 && !ear.solved()
                 && ear.held().is_empty()
         }),
-        "switching to I–V–vi–IV resets progress",
+        "pressing '3' switches to I–V–vi–IV and resets progress",
     )?;
     sim.screenshot("08-progression-switched")?;
 
-    // ---- 7. New key ----
+    // ---- 7. New key via keyboard shortcut ----
     let previous_key = sim.ear_read(|ear| ear.key());
-    sim.update_ear(|ear, cx| ear.new_key(cx));
+    sim.cx.simulate_keystrokes(sim.window, "n");
+    sim.cx.run_until_parked();
     let new_key = sim.ear_read(|ear| ear.key());
     sim.check(
         new_key != previous_key && sim.ear_read(|ear| ear.detected() == 0),
-        "new key picks a different key and resets progress",
+        "pressing 'n' picks a different key and resets progress",
     )?;
     sim.screenshot("09-new-key")?;
 
@@ -328,18 +367,14 @@ pub fn run(out_dir: &Path) -> Result<()> {
     });
     sim.cx.run_until_parked();
     sim.check(
-        sim.root
-            .read_with(&sim.cx, |app, _| {
-                app.sim_listening_port() == Some("sim-port-2") && app.sim_midi_ports().len() == 2
-            }),
+        sim.root.read_with(&sim.cx, |app, _| {
+            app.sim_listening_port() == Some("sim-port-2") && app.sim_midi_ports().len() == 2
+        }),
         "sidebar shows connected MIDI ports",
     )?;
     sim.screenshot("10-midi-connected")?;
 
-    ensure!(
-        sim.checks > 0,
-        "simulation should have performed checks"
-    );
+    ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(
         "simulation OK — {} checks passed, screenshots in {}",
         sim.checks,

@@ -1,0 +1,83 @@
+# TheoryBox
+
+A little music theory trainer for macOS, built in Rust on [gpui](https://gpui.rs) (Zed's GPU-accelerated UI framework).
+
+Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback.
+
+## Features
+
+- **Ear training mode** — five diatonic progressions (`ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`) in all 12 major keys, with correctly spelled seventh chords (flat keys use flats, sharp keys use sharps).
+- **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
+- **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
+- **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
+- **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
+- **Keyboard shortcuts** — `1`–`5` pick a progression, `N` picks a new key, `⌘Q` quits.
+- **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
+
+## Requirements
+
+- macOS (gpui's Apple backend; the code is structured so other gpui platforms could be added).
+- Rust **1.100.1** (pinned in `mise.toml`; gpui 0.3's macros use `str::trim_prefix_suffix`, stabilized in 1.100).
+
+The build uses gpui's `runtime_shaders` feature, which compiles Metal shaders at runtime, so no full Xcode Metal toolchain is needed at build time. The `font-kit` feature on `gpui_platform` is also required — without it gpui's macOS backend falls back to a no-op text system and renders no text.
+
+## Running
+
+```sh
+mise install        # installs Rust 1.100.1 from mise.toml
+cargo run           # debug build
+cargo run --release # optimized build
+```
+
+The window opens at 1200×860 (minimum size) and centers on the primary display.
+
+## Controls
+
+| Action | How |
+| --- | --- |
+| Pick a new key | Click **↻ New key** or press `N` |
+| Pick a progression | Click a progression pill or press `1`–`5` |
+| Play notes (MIDI) | Connect a MIDI keyboard, click its port in the sidebar, then play |
+| Play notes (mouse) | Click and hold keys on the on-screen piano |
+| Play notes (computer keyboard) | `A W S E D F T G Y H U J K O L P ;` → C4–E5 |
+| Disconnect MIDI | Click the active port again or use **Stop listening** |
+| Quit | `⌘Q` or close the window |
+
+## Testing & simulation
+
+```sh
+cargo test                              # 24 unit tests: theory, MIDI parsing, ear-training logic
+scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
+cargo run --features sim -- --sim out   # same, custom output directory
+```
+
+The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real `TheoryBox` view inside gpui's `VisualTestAppContext` with offscreen Metal rendering and a deterministic scheduler. It drives a complete session with real events:
+
+- synthetic MIDI note-on/note-off events through the ear-training model,
+- real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
+- computer-keyboard note presses and shortcuts (`A`, `3`, `N`),
+- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, hint text for wrong notes),
+- real rendered PNG screenshots (`sim-out/01-start.png` … `10-midi-connected.png`).
+
+It needs no visible window, screen-recording permission, or accessibility permission.
+
+## Architecture
+
+| File | Responsibility |
+| --- | --- |
+| `src/main.rs` | Window setup, global quit action, `--sim` entry point |
+| `src/app.rs` | Root view: sidebar (MIDI ports, USB hardware), keyboard handling, background MIDI/USB tasks |
+| `src/ear_training.rs` | Ear-training state machine, chord matching/live hints, key/progression controls, on-screen piano |
+| `src/theory.rs` | Keys, spellings, diatonic seventh chords, progressions |
+| `src/midi.rs` | `midir` port enumeration/listening, pure MIDI byte parser, `nusb` USB MIDI scanning/hotplug |
+| `src/theme.rs` | Shared color palette |
+| `src/sim.rs` | Offscreen E2E simulator + screenshot capture (`sim` feature only) |
+
+Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the ear-training entity.
+
+## Known limitations
+
+- Major keys only; minor keys are a later mode.
+- The on-screen piano is silent — it's a visual/input fallback; pair with a MIDI keyboard or external synth for sound.
+- Progression list is fixed at the five built-in progressions.
+- macOS only for now (gpui_platform Apple backend).

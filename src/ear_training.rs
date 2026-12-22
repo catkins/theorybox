@@ -6,9 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{
-    div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton, Window,
-};
+use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton, Window};
 
 use crate::midi::MidiEvent;
 use crate::theme;
@@ -95,9 +93,7 @@ impl EarTraining {
 
     /// Set a specific key (used by tests and the simulator).
     pub fn set_key(&mut self, tonic: u8) {
-        self.key = Key {
-            tonic: tonic % 12,
-        };
+        self.key = Key { tonic: tonic % 12 };
         let chords = self.chords_for(&self.key);
         self.chords = chords;
         self.reset_state();
@@ -142,6 +138,13 @@ impl EarTraining {
 
     pub fn handle_midi_event(&mut self, event: MidiEvent, cx: &mut Context<Self>) {
         self.handle_event(event);
+        cx.notify();
+    }
+
+    /// Release all currently held notes (e.g. when a MIDI port disconnects so
+    /// notes don't stay stuck in the held state).
+    pub fn clear_held(&mut self, cx: &mut Context<Self>) {
+        self.held.clear();
         cx.notify();
     }
 
@@ -254,10 +257,7 @@ impl EarTraining {
             .filter(|pc| !expected_pcs.contains(pc))
             .map(|pc| self.key.spell_pc(*pc))
             .collect();
-        let held_names: Vec<&str> = held_pcs
-            .iter()
-            .map(|pc| self.key.spell_pc(*pc))
-            .collect();
+        let held_names: Vec<&str> = held_pcs.iter().map(|pc| self.key.spell_pc(*pc)).collect();
 
         match (missing.is_empty(), extra.is_empty()) {
             (true, true) => format!("{} {} — perfect!", expected.roman, expected.name),
@@ -396,24 +396,19 @@ impl EarTraining {
                             .child(chord.name.clone()),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(chord.note_names.iter().map(|name| {
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(chip_bg))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(chip_text))
-                            .child(name.clone())
-                    })),
-            )
+            .child(div().flex().flex_row().flex_wrap().gap_1().children(
+                chord.note_names.iter().map(|name| {
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(chip_bg))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(chip_text))
+                        .child(name.clone())
+                }),
+            ))
             .into_any()
     }
 
@@ -429,9 +424,7 @@ impl EarTraining {
         let has_expected = self.expected().is_some();
         let key = self.key;
 
-        let white_notes: Vec<u8> = (60..=83u8)
-            .filter(|n| !is_black_key(n % 12))
-            .collect();
+        let white_notes: Vec<u8> = (60..=83u8).filter(|n| !is_black_key(n % 12)).collect();
         let white_width = 1.0 / white_notes.len() as f32;
         let black_width = white_width * 0.62;
 
@@ -461,11 +454,7 @@ impl EarTraining {
             } else {
                 theme::PIANO_WHITE
             };
-            let hover_bg = if held {
-                bg
-            } else {
-                theme::PIANO_WHITE_HOVER
-            };
+            let hover_bg = if held { bg } else { theme::PIANO_WHITE_HOVER };
             let label_color = if held {
                 if wrong {
                     0x241a02
@@ -473,7 +462,7 @@ impl EarTraining {
                     theme::PIANO_HELD_TEXT
                 }
             } else if expected {
-                    0x3d54b8
+                0x3d54b8
             } else {
                 theme::PIANO_LABEL
             };
@@ -567,11 +556,7 @@ impl EarTraining {
             } else {
                 theme::PIANO_BLACK
             };
-            let hover_bg = if held {
-                bg
-            } else {
-                theme::PIANO_BLACK_HOVER
-            };
+            let hover_bg = if held { bg } else { theme::PIANO_BLACK_HOVER };
             let label_color = if held {
                 if wrong {
                     0x241a02
@@ -683,7 +668,9 @@ impl EarTraining {
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child("Play each chord in order on your MIDI keyboard — or the keys below."),
+                            .child(
+                            "Play each chord in order on your MIDI keyboard — or the keys below.",
+                        ),
                     ),
             )
             .child(
@@ -703,7 +690,11 @@ impl EarTraining {
                             .w(px(8.0))
                             .h(px(8.0))
                             .rounded_full()
-                            .bg(rgb(if solved { theme::SUCCESS } else { theme::ACCENT })),
+                            .bg(rgb(if solved {
+                                theme::SUCCESS
+                            } else {
+                                theme::ACCENT
+                            })),
                     )
                     .child(
                         div()
@@ -766,24 +757,19 @@ impl EarTraining {
                     .text_color(rgb(theme::TEXT))
                     .child(key.label()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(scale_notes.into_iter().map(|note| {
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(theme::SURFACE_RAISED))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(note)
-                    })),
-            );
+            .child(div().flex().flex_row().flex_wrap().gap_1().children(
+                scale_notes.into_iter().map(|note| {
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(theme::SURFACE_RAISED))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(note)
+                }),
+            ));
 
         // ---- Progression picker ----
         let progression_index = self.progression_index;
@@ -855,12 +841,8 @@ impl EarTraining {
             );
 
         // ---- Chord progression ----
-        let chord_row = div()
-            .flex()
-            .flex_row()
-            .items_stretch()
-            .gap_3()
-            .children(self.chords.iter().enumerate().flat_map(|(i, chord)| {
+        let chord_row = div().flex().flex_row().items_stretch().gap_3().children(
+            self.chords.iter().enumerate().flat_map(|(i, chord)| {
                 let mut items: Vec<gpui::AnyElement> = vec![self.render_chord_card(i, chord)];
                 if i + 1 < self.chords.len() {
                     items.push(
@@ -875,7 +857,8 @@ impl EarTraining {
                     );
                 }
                 items
-            }));
+            }),
+        );
 
         // ---- Feedback panel ----
         let hint = self.live_hint();
@@ -1003,11 +986,7 @@ fn section_label(text: &'static str) -> impl IntoElement {
 }
 
 impl Render for EarTraining {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_content(cx)
     }
 }
@@ -1098,9 +1077,15 @@ mod tests {
         // Keep C and Eb held (both belong to F7 too), add F and A.
         ear.handle_event(MidiEvent::NoteOff { note: 67 }); // release G
         ear.handle_event(MidiEvent::NoteOff { note: 70 }); // release Bb
-        ear.handle_event(MidiEvent::NoteOn { note: 65, velocity: 90 }); // F
-        ear.handle_event(MidiEvent::NoteOn { note: 69, velocity: 90 }); // A
-        // Still holding G? No, released. Held set is C Eb F A = F7.
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 65,
+            velocity: 90,
+        }); // F
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 69,
+            velocity: 90,
+        }); // A
+            // Still holding G? No, released. Held set is C Eb F A = F7.
         assert_eq!(ear.detected(), 2);
     }
 
@@ -1112,7 +1097,10 @@ mod tests {
         }
         assert_eq!(ear.detected(), 1);
         // Hold the detected chord plus an extra wrong note: must not advance.
-        ear.handle_event(MidiEvent::NoteOn { note: 73, velocity: 90 }); // C#
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 73,
+            velocity: 90,
+        }); // C#
         assert_eq!(ear.detected(), 1);
         assert!(!ear.solved());
     }
@@ -1135,13 +1123,65 @@ mod tests {
     }
 
     #[test]
+    fn every_progression_is_valid_in_every_key() {
+        for tonic in 0..12u8 {
+            let key = Key { tonic };
+            for (i, progression) in PROGRESSIONS.iter().enumerate() {
+                let mut ear = EarTraining::with_key(key);
+                ear.set_progression(i);
+                assert_eq!(ear.chords().len(), progression.degrees.len());
+                for chord in ear.chords() {
+                    assert_eq!(chord.pcs.len(), 4);
+                    assert_eq!(chord.note_names.len(), 4);
+                    assert!(!chord.roman.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clearing_held_notes_releases_stuck_notes() {
+        let mut ear = EarTraining::with_key(bb_major());
+        assert_eq!(ear.key(), bb_major());
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 60,
+            velocity: 90,
+        });
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 63,
+            velocity: 90,
+        });
+        assert_eq!(ear.held().len(), 2);
+        ear.held.clear(); // same state mutation as clear_held (context-free)
+        assert!(ear.held().is_empty());
+        assert_eq!(ear.detected(), 0);
+        // Can still play the chord afterwards.
+        for note in [60u8, 63, 67, 70] {
+            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
+        }
+        assert_eq!(ear.detected(), 1);
+    }
+
+    #[test]
     fn live_hint_guides_missing_and_extra_notes() {
         let mut ear = EarTraining::with_key(bb_major());
         assert_eq!(ear.live_hint(), "Next up: ii Cm7 — C · Eb · G · Bb");
-        ear.handle_event(MidiEvent::NoteOn { note: 60, velocity: 90 }); // C
-        ear.handle_event(MidiEvent::NoteOn { note: 63, velocity: 90 }); // Eb
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 60,
+            velocity: 90,
+        }); // C
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 63,
+            velocity: 90,
+        }); // Eb
         assert_eq!(ear.live_hint(), "Held C · Eb — add G · Bb");
-        ear.handle_event(MidiEvent::NoteOn { note: 61, velocity: 90 }); // Db (wrong)
-        assert_eq!(ear.live_hint(), "Held C · Db · Eb — add G · Bb · release Db");
+        ear.handle_event(MidiEvent::NoteOn {
+            note: 61,
+            velocity: 90,
+        }); // Db (wrong)
+        assert_eq!(
+            ear.live_hint(),
+            "Held C · Db · Eb — add G · Bb · release Db"
+        );
     }
 }

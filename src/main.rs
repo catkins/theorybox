@@ -10,7 +10,8 @@ mod theory;
 mod sim;
 
 use gpui::{
-    actions, prelude::*, px, size, App, Bounds, KeyBinding, WindowBounds, WindowOptions,
+    actions, prelude::*, px, size, App, Bounds, KeyBinding, TitlebarOptions, WindowBounds,
+    WindowOptions,
 };
 
 actions!(theorybox, [Quit]);
@@ -32,9 +33,14 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("TheoryBox".into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(1200.), px(860.))),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| app::TheoryBox::new(cx)),
+            |_, cx| cx.new(app::TheoryBox::new),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
