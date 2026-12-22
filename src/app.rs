@@ -540,13 +540,32 @@ impl TheoryBox {
     fn render_scope(&self) -> impl IntoElement {
         let frame = crate::audio::scope_snapshot();
         let active = frame.as_ref().map(|f| f.is_active()).unwrap_or(false);
+        let window = if active {
+            frame.as_ref().and_then(|f| f.window())
+        } else {
+            None
+        };
         let status_color = if active {
             theme::SCOPE_TRACE
         } else {
             theme::TEXT_FAINT
         };
-        let status_label = if active { "LIVE" } else { "IDLE" };
-        let trace_frame = frame;
+        let status_label = if active {
+            match window.and_then(|w| w.trigger_midi) {
+                Some(midi) => format!(
+                    "LIVE · {}{}",
+                    crate::theory::SHARP_NAMES[(midi % 12) as usize],
+                    midi as i32 / 12 - 1
+                ),
+                None => "LIVE".to_string(),
+            }
+        } else {
+            "IDLE".to_string()
+        };
+        let trace = match (frame, window) {
+            (Some(frame), Some(win)) if active => Some((frame, win)),
+            _ => None,
+        };
         let scope_surface = div()
             .w_full()
             .h(px(42.0))
@@ -570,22 +589,23 @@ impl TheoryBox {
                             window.paint_path(path, rgb(theme::SCOPE_GRID));
                         }
 
-                        let Some(frame) = trace_frame else {
+                        let Some((frame, win)) = trace else {
                             return;
                         };
-                        if !frame.is_active() || frame.samples.len() < 2 {
-                            return;
-                        }
-                        let progress = frame.progress();
-                        let total = frame.samples.len();
-                        let span = (frame.sample_rate as usize / 85).clamp(128, 1024);
-                        let max_start = total.saturating_sub(span);
-                        let start = ((progress * total as f32) as usize).min(max_start);
-                        let end = (start + span).min(total);
-                        let slice = &frame.samples[start..end];
+                        let slice = &frame.samples[win.start..win.end];
                         if slice.len() < 2 {
                             return;
                         }
+                        // Auto-gain keeps the triggered trace readable through
+                        // the synth's decay instead of shrinking to a flat line.
+                        let peak = slice
+                            .iter()
+                            .fold(0.0_f32, |max, sample| max.max(sample.abs()));
+                        let gain = if peak > 1e-4 {
+                            (0.82 / peak).clamp(1.0, 12.0)
+                        } else {
+                            1.0
+                        };
 
                         let width_px = (right - left).as_f32().max(1.0);
                         let steps = (width_px as usize).clamp(96, 320);
@@ -596,7 +616,7 @@ impl TheoryBox {
                             let idx = (t * (slice.len() - 1) as f32).round() as usize;
                             let sample = slice[idx];
                             let x = left + px(t * width_px);
-                            let y = mid - px((sample * 1.7).clamp(-1.0, 1.0) * half_h);
+                            let y = mid - px((sample * gain).clamp(-1.0, 1.0) * half_h);
                             if i == 0 {
                                 trace.move_to(point(x, y));
                             } else {

@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SAMPLE_RATE: u32 = 44_100;
+const TAIL_SECS: f32 = 0.35;
+const SCOPE_TIMEBASE_SECS: f32 = 0.012;
 
 /// A block of notes (MIDI numbers) that sound together. Blocks are played in
 /// sequence with `step_secs` between their start times.
@@ -75,6 +77,22 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
     out
 }
 
+/// One sounding MIDI note within a synthesized clip, with its timing.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeNote {
+    pub midi: u8,
+    pub start_secs: f32,
+    pub dur_secs: f32,
+}
+
+/// A phase-locked window into the synthesized waveform.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopeWindow {
+    pub start: usize,
+    pub end: usize,
+    pub trigger_midi: Option<u8>,
+}
+
 /// Waveform snapshot of the most recently synthesized sound.
 #[derive(Clone)]
 pub struct ScopeFrame {
@@ -82,24 +100,110 @@ pub struct ScopeFrame {
     pub sample_rate: u32,
     pub started_at: Instant,
     pub duration_secs: f32,
+    pub notes: Arc<[ScopeNote]>,
+}
+
+fn note_frequency(midi: u8) -> f32 {
+    440.0 * 2.0_f32.powf((midi as f32 - 69.0) / 12.0)
 }
 
 impl ScopeFrame {
-    pub fn progress(&self) -> f32 {
-        if self.duration_secs <= 0.0 {
-            return 1.0;
-        }
-        (self.started_at.elapsed().as_secs_f32() / self.duration_secs).clamp(0.0, 1.0)
+    pub fn elapsed_secs(&self) -> f32 {
+        self.started_at.elapsed().as_secs_f32()
     }
 
     pub fn is_active(&self) -> bool {
-        self.progress() < 1.0
+        self.elapsed_secs() < self.duration_secs
+    }
+
+    /// A note-aware trigger window: lock onto the latest sounding block and
+    /// the lowest note in it, showing a whole number of that note's cycles
+    /// across a roughly fixed timebase. Each frame advances by whole periods
+    /// so the trace stays phase-stable instead of rolling through arbitrary
+    /// sample offsets.
+    pub fn window(&self) -> Option<ScopeWindow> {
+        self.window_at(self.elapsed_secs())
+    }
+
+    fn window_at(&self, elapsed: f32) -> Option<ScopeWindow> {
+        let total = self.samples.len();
+        if total < 2 {
+            return None;
+        }
+
+        // Pick the most recently started block that is still sounding.
+        let mut latest_start: Option<f32> = None;
+        for note in self.notes.iter() {
+            if elapsed >= note.start_secs && elapsed < note.start_secs + note.dur_secs {
+                latest_start = Some(match latest_start {
+                    Some(current) => current.max(note.start_secs),
+                    None => note.start_secs,
+                });
+            }
+        }
+
+        let (trigger_midi, note_start) = match latest_start {
+            Some(block_start) => {
+                let lowest = self
+                    .notes
+                    .iter()
+                    .filter(|note| {
+                        (note.start_secs - block_start).abs() < 1e-4
+                            && elapsed >= note.start_secs
+                            && elapsed < note.start_secs + note.dur_secs
+                    })
+                    .map(|note| note.midi)
+                    .min();
+                (lowest, block_start)
+            }
+            None => (None, 0.0),
+        };
+
+        let freq = trigger_midi.map(note_frequency).unwrap_or(261.63);
+        let cycles = (SCOPE_TIMEBASE_SECS * freq).round().clamp(2.0, 16.0);
+        let period = 1.0 / freq;
+        let display_secs = cycles * period;
+        let start_secs = if trigger_midi.is_some() && elapsed >= note_start {
+            let cycles_since_start = ((elapsed - note_start) / period).floor();
+            let phase_zero = note_start + cycles_since_start * period;
+            (phase_zero - display_secs).max(note_start)
+        } else {
+            0.0
+        };
+
+        let window_samples = ((display_secs * self.sample_rate as f32).round() as usize).max(16);
+        let mut start = (start_secs * self.sample_rate as f32).round() as usize;
+        if start + window_samples > total {
+            start = total.saturating_sub(window_samples);
+        }
+        let end = (start + window_samples).min(total);
+        Some(ScopeWindow {
+            start,
+            end,
+            trigger_midi,
+        })
     }
 }
 
 static SCOPE: Mutex<Option<ScopeFrame>> = Mutex::new(None);
 
-fn publish_wav(wav: &[u8]) {
+fn block_notes(blocks: &[Vec<u8>], step_secs: f32) -> Vec<ScopeNote> {
+    let step = step_secs.max(0.08);
+    let dur_secs = step + TAIL_SECS;
+    let mut notes = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        for &midi in block {
+            notes.push(ScopeNote {
+                midi,
+                start_secs: index as f32 * step,
+                dur_secs,
+            });
+        }
+    }
+    notes
+}
+
+fn publish_wav(wav: &[u8], notes: &[ScopeNote]) {
     if wav.len() <= 44 {
         return;
     }
@@ -119,6 +223,7 @@ fn publish_wav(wav: &[u8]) {
             sample_rate: SAMPLE_RATE,
             started_at: Instant::now(),
             duration_secs,
+            notes: Arc::from(notes.to_vec().into_boxed_slice()),
         });
     }
 }
@@ -188,8 +293,9 @@ fn prune_notes(players: &mut Vec<(Child, PathBuf)>) {
 /// Play a single note immediately without interrupting other notes. Used for
 /// the on-screen piano and computer keyboard so they sound like an instrument.
 pub fn play_note(note: u8) {
-    let wav = synth_wav(&[vec![note]], 0.85);
-    publish_wav(&wav);
+    let blocks = [vec![note]];
+    let wav = synth_wav(&blocks, 0.85);
+    publish_wav(&wav, &block_notes(&blocks, 0.85));
     #[cfg(not(any(test, feature = "sim")))]
     {
         let (_, path) = temp_wav_path("note");
@@ -215,7 +321,7 @@ pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
         return;
     }
     let wav = synth_wav(blocks, step_secs);
-    publish_wav(&wav);
+    publish_wav(&wav, &block_notes(blocks, step_secs));
     #[cfg(not(any(test, feature = "sim")))]
     {
         let (_, path) = temp_wav_path("clip");
@@ -275,5 +381,59 @@ mod tests {
     #[test]
     fn pcs_to_midi_sorts_and_dedups() {
         assert_eq!(pcs_to_midi(&[10, 2, 5, 9]), vec![50, 53, 57, 58]);
+    }
+
+    fn scope_test_frame(notes: Vec<ScopeNote>) -> ScopeFrame {
+        let samples: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.1).sin() * 0.3).collect();
+        ScopeFrame {
+            samples: Arc::from(samples.into_boxed_slice()),
+            sample_rate: SAMPLE_RATE,
+            started_at: Instant::now(),
+            duration_secs: 1.0,
+            notes: Arc::from(notes.into_boxed_slice()),
+        }
+    }
+
+    #[test]
+    fn scope_window_phase_locks_to_trigger_note() {
+        let frame = scope_test_frame(vec![ScopeNote {
+            midi: 69,
+            start_secs: 0.0,
+            dur_secs: 1.0,
+        }]);
+        let a = frame.window_at(0.2).unwrap();
+        let b = frame.window_at(0.227).unwrap();
+        assert_eq!(a.trigger_midi, Some(69));
+        assert_eq!(b.trigger_midi, Some(69));
+        assert_eq!(a.end - a.start, b.end - b.start);
+        let period_samples = SAMPLE_RATE as f32 / 440.0;
+        let cycles = (b.start - a.start) as f32 / period_samples;
+        assert!(
+            (cycles - cycles.round()).abs() < 0.05,
+            "window should advance by whole periods, got {cycles}"
+        );
+    }
+
+    #[test]
+    fn scope_window_tracks_chord_bass_and_block_change() {
+        let frame = scope_test_frame(vec![
+            ScopeNote {
+                midi: 48,
+                start_secs: 0.0,
+                dur_secs: 0.4,
+            },
+            ScopeNote {
+                midi: 52,
+                start_secs: 0.0,
+                dur_secs: 0.4,
+            },
+            ScopeNote {
+                midi: 72,
+                start_secs: 0.3,
+                dur_secs: 0.4,
+            },
+        ]);
+        assert_eq!(frame.window_at(0.1).unwrap().trigger_midi, Some(48));
+        assert_eq!(frame.window_at(0.35).unwrap().trigger_midi, Some(72));
     }
 }
