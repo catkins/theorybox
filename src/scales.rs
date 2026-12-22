@@ -1,3 +1,4 @@
+#![allow(dead_code)] // test/simulator accessors are compiled conditionally
 //! Mode 2: Scales & Modes.
 //!
 //! Pick a root and a scale, then play its notes in order from root to octave
@@ -7,6 +8,8 @@ use std::collections::BTreeSet;
 
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
+use crate::circle;
+use crate::exercise::{action_button, pill};
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffScaleNote};
@@ -16,9 +19,18 @@ use crate::theory::{self, Scale, SCALES};
 /// Seven scale degrees plus the octave root.
 const STEP_COUNT: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleDrill {
+    FullScale,
+    Degree,
+}
+
 pub struct ScalesTraining {
     root: u8,
     scale_index: usize,
+    drill: ScaleDrill,
+    /// Target degree (0-based, 0..7) for `ScaleDrill::Degree`.
+    target_degree: usize,
     /// How many notes of the scale have been played in order so far.
     step: usize,
     held: Vec<u8>,
@@ -36,6 +48,8 @@ impl ScalesTraining {
         let mut this = Self {
             root: root % 12,
             scale_index,
+            drill: ScaleDrill::FullScale,
+            target_degree: 0,
             step: 0,
             held: Vec::new(),
             feedback: String::new(),
@@ -65,10 +79,19 @@ impl ScalesTraining {
 
     /// The pitch class that must be played next, if the scale isn't finished.
     fn expected_pc(&self) -> Option<u8> {
-        if self.solved || self.step >= STEP_COUNT {
-            None
-        } else {
-            Some(theory::scale_pcs(self.root, self.scale())[self.step % 7])
+        if self.solved {
+            return None;
+        }
+        let pcs = theory::scale_pcs(self.root, self.scale());
+        match self.drill {
+            ScaleDrill::FullScale => {
+                if self.step >= STEP_COUNT {
+                    None
+                } else {
+                    Some(pcs[self.step % 7])
+                }
+            }
+            ScaleDrill::Degree => Some(pcs[self.target_degree % 7]),
         }
     }
 
@@ -78,13 +101,21 @@ impl ScalesTraining {
 
     fn prompt(&self) -> String {
         let root = self.root_name();
-        format!(
-            "Play {} {} from {} to {}.",
-            root,
-            self.scale().name,
-            root,
-            root
-        )
+        match self.drill {
+            ScaleDrill::FullScale => format!(
+                "Play {} {} from {} to {}.",
+                root,
+                self.scale().name,
+                root,
+                root
+            ),
+            ScaleDrill::Degree => format!(
+                "Find degree {} of {} {}.",
+                self.target_degree + 1,
+                root,
+                self.scale().name
+            ),
+        }
     }
 
     fn reset_state(&mut self) {
@@ -92,6 +123,29 @@ impl ScalesTraining {
         self.held.clear();
         self.solved = false;
         self.feedback = self.prompt();
+    }
+
+    pub fn set_drill(&mut self, drill: ScaleDrill, cx: &mut Context<Self>) {
+        if drill == self.drill {
+            return;
+        }
+        self.drill = drill;
+        if drill == ScaleDrill::Degree {
+            self.target_degree = rand::random_range(0..7);
+        }
+        self.reset_state();
+        cx.notify();
+    }
+
+    pub fn next_degree(&mut self, cx: &mut Context<Self>) {
+        let old = self.target_degree;
+        let mut degree = rand::random_range(0..7);
+        while degree == old {
+            degree = rand::random_range(0..7);
+        }
+        self.target_degree = degree;
+        self.reset_state();
+        cx.notify();
     }
 
     /// Set a specific root (used by tests and the simulator).
@@ -155,6 +209,28 @@ impl ScalesTraining {
         let Some(expected_pc) = self.expected_pc() else {
             return;
         };
+        if self.drill == ScaleDrill::Degree {
+            if played_pc == expected_pc {
+                self.solved = true;
+                let name = self.note_name_for_pc(played_pc);
+                self.feedback = format!("Degree {} is {name} ✓", self.target_degree + 1);
+            } else {
+                let pcs = theory::scale_pcs(self.root, self.scale());
+                let played_degree = pcs.iter().position(|pc| *pc == played_pc);
+                self.feedback = match played_degree {
+                    Some(idx) if idx < 7 => format!(
+                        "That's degree {} — try again for degree {}.",
+                        idx + 1,
+                        self.target_degree + 1
+                    ),
+                    _ => format!(
+                        "That note isn't in the scale — try degree {}.",
+                        self.target_degree + 1
+                    ),
+                };
+            }
+            return;
+        }
         if played_pc == expected_pc {
             self.step += 1;
             if self.step >= STEP_COUNT {
@@ -199,6 +275,16 @@ impl ScalesTraining {
     }
 
     #[cfg(any(test, feature = "sim"))]
+    pub fn drill(&self) -> ScaleDrill {
+        self.drill
+    }
+
+    #[cfg(any(test, feature = "sim"))]
+    pub fn target_degree(&self) -> usize {
+        self.target_degree
+    }
+
+    #[cfg(any(test, feature = "sim"))]
     pub fn step(&self) -> usize {
         self.step
     }
@@ -220,6 +306,16 @@ impl ScalesTraining {
 
     /// Live prompt explaining what note to play next (or celebrating completion).
     pub fn live_hint(&self) -> String {
+        if self.drill == ScaleDrill::Degree {
+            if self.solved {
+                return "Correct! Press Next degree for another, or N for a new root.".into();
+            }
+            return format!(
+                "Find degree {} of {} — count up from the root; no target dot on the keys.",
+                self.target_degree + 1,
+                self.scale().name
+            );
+        }
         if self.solved {
             return "Scale complete — pick a new root or try another scale.".into();
         }
@@ -240,6 +336,8 @@ impl ScalesTraining {
         let root_name = self.root_name();
         let step = self.step;
         let solved = self.solved;
+        let drill = self.drill;
+        let target_degree = self.target_degree;
         let entity = cx.entity();
 
         // ---- Header ----
@@ -265,7 +363,14 @@ impl ScalesTraining {
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child("Play each scale degree in order, from root to octave."),
+                            .child(match drill {
+                                ScaleDrill::FullScale => {
+                                    "Play each scale degree in order, from root to octave."
+                                }
+                                ScaleDrill::Degree => {
+                                    "Find a named scale degree — count up from the root."
+                                }
+                            }),
                     ),
             )
             .child(
@@ -296,85 +401,30 @@ impl ScalesTraining {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::TEXT))
-                            .child(format!("{step} / {STEP_COUNT} notes")),
+                            .child(match drill {
+                                ScaleDrill::FullScale => format!("{step} / {STEP_COUNT} notes"),
+                                ScaleDrill::Degree => {
+                                    if solved {
+                                        format!("Degree {} ✓", target_degree + 1)
+                                    } else {
+                                        format!("Find degree {} / 7", target_degree + 1)
+                                    }
+                                }
+                            }),
                     ),
             );
 
         // ---- Root card: circle of fifths ----
         let new_root_entity = entity.clone();
-        let root_entity = entity.clone();
-        let root_pc = self.root;
         let scale_notes = self.note_names();
-        let mut circle_nodes: Vec<gpui::AnyElement> = Vec::with_capacity(12);
-        for (i, &pc) in theory::CIRCLE_OF_FIFTHS.iter().enumerate() {
-            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 12.0;
-            let node_size = 26.0_f32;
-            let left = 68.0 + 52.0 * angle.cos() - node_size / 2.0;
-            let top = 68.0 + 52.0 * angle.sin() - node_size / 2.0;
-            let selected = pc == root_pc;
-            let node_entity = root_entity.clone();
-            let text_color = if selected {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::TEXT_SECONDARY
-            };
-            let natural = matches!(pc, 0 | 2 | 4 | 5 | 7 | 9 | 11);
-            let label: gpui::AnyElement = if natural {
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(text_color))
-                    .child(theory::SHARP_NAMES[pc as usize])
-                    .into_any()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(8.5))
-                    .line_height(px(9.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(text_color))
-                    .child(theory::SHARP_NAMES[pc as usize])
-                    .child(theory::FLAT_NAMES[pc as usize])
-                    .into_any()
-            };
-            circle_nodes.push(
-                div()
-                    .id(("circle-root", pc as usize))
-                    .debug_selector(move || format!("circle-root-{pc}"))
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(node_size))
-                    .h(px(node_size))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER
-                    }))
-                    .bg(rgb(if selected {
-                        theme::ACCENT_SOFT
-                    } else {
-                        theme::SURFACE_RAISED
-                    }))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                    .active(|s| s.opacity(0.85))
-                    .on_click(move |_, _, cx| {
-                        node_entity.update(cx, |scales, cx| scales.select_root(pc, cx));
-                    })
-                    .child(label)
-                    .into_any(),
-            );
-        }
-
+        let circle_widget = circle::render_circle(
+            cx,
+            self.root,
+            circle::LARGE,
+            Self::select_root,
+            &root_name,
+            "ROOT",
+        );
         let root_card = div()
             .w(px(248.0))
             .flex_none()
@@ -417,53 +467,7 @@ impl ScalesTraining {
                             .child("↻ New root"),
                     ),
             )
-            .child(
-                div().flex().justify_center().w_full().child(
-                    div()
-                        .relative()
-                        .w(px(136.0))
-                        .h(px(136.0))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(16.0))
-                                .top(px(16.0))
-                                .w(px(104.0))
-                                .h(px(104.0))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(theme::BORDER_STRONG))
-                                .bg(rgb(0x121720)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(0.0))
-                                .top(px(0.0))
-                                .w(px(136.0))
-                                .h(px(136.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .text_xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::TEXT))
-                                        .child(root_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(9.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(theme::TEXT_MUTED))
-                                        .child("ROOT"),
-                                ),
-                        )
-                        .children(circle_nodes),
-                ),
-            );
+            .child(div().flex().justify_center().w_full().child(circle_widget));
 
         // ---- Scale picker ----
         let scale_index = self.scale_index;
@@ -479,7 +483,54 @@ impl ScalesTraining {
             .bg(rgb(theme::SURFACE))
             .border_1()
             .border_color(rgb(theme::BORDER))
-            .child(section_label("SCALE / MODE"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(section_label("SCALE / MODE"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .children(
+                                [
+                                    (ScaleDrill::FullScale, "Scale run"),
+                                    (ScaleDrill::Degree, "Degree finder"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (kind, label))| {
+                                    let entity = entity.clone();
+                                    pill(
+                                        ("scale-drill", i),
+                                        label,
+                                        kind == drill,
+                                        move |_, _, cx| {
+                                            entity.update(cx, |scales, cx| {
+                                                scales.set_drill(kind, cx)
+                                            });
+                                        },
+                                    )
+                                }),
+                            )
+                            .when(drill == ScaleDrill::Degree, |this| {
+                                let entity = entity.clone();
+                                this.child(action_button(
+                                    "next-degree",
+                                    "↻ Next degree",
+                                    true,
+                                    move |_, _, cx| {
+                                        entity.update(cx, |scales, cx| scales.next_degree(cx));
+                                    },
+                                ))
+                            }),
+                    ),
+            )
             .child(div().flex().flex_row().flex_wrap().gap_1().children(
                 SCALES.iter().enumerate().map(|(i, scale)| {
                     let selected = i == scale_index;
@@ -554,12 +605,23 @@ impl ScalesTraining {
             .into_iter()
             .enumerate()
             .map(|(i, pitch)| {
-                let state = if i < self.step {
-                    NoteState::Done
-                } else if i == self.step && !self.solved {
-                    NoteState::Current
-                } else {
-                    NoteState::Todo
+                let state = match drill {
+                    ScaleDrill::FullScale => {
+                        if i < self.step {
+                            NoteState::Done
+                        } else if i == self.step && !self.solved {
+                            NoteState::Current
+                        } else {
+                            NoteState::Todo
+                        }
+                    }
+                    ScaleDrill::Degree => {
+                        if solved && i == target_degree {
+                            NoteState::Done
+                        } else {
+                            NoteState::Todo
+                        }
+                    }
                 };
                 StaffScaleNote {
                     name: pitch.name.clone(),
@@ -639,7 +701,11 @@ impl ScalesTraining {
             );
 
         // ---- On-screen piano ----
-        let expected_pcs: BTreeSet<u8> = self.expected_pc().into_iter().collect();
+        let expected_pcs: BTreeSet<u8> = if drill == ScaleDrill::FullScale {
+            self.expected_pc().into_iter().collect()
+        } else {
+            BTreeSet::new()
+        };
         let valid_pcs = self.scale_pc_set();
         let root = self.root;
         let scale = self.scale();
@@ -664,7 +730,14 @@ impl ScalesTraining {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Click and hold keys to play · blue dot = next note"),
+                            .child(match drill {
+                                ScaleDrill::FullScale => {
+                                    "Click and hold keys to play · blue dot = next note"
+                                }
+                                ScaleDrill::Degree => {
+                                    "Click and hold keys to play · find the degree, no target dot"
+                                }
+                            }),
                     ),
             )
             .child(piano::render_piano(
@@ -804,6 +877,36 @@ mod tests {
         assert_eq!(scales.root(), 10);
         assert_eq!(scales.step(), 0);
         assert!(!scales.solved());
+    }
+
+    #[test]
+    fn degree_drill_checks_named_degree() {
+        let mut scales = ScalesTraining::with(2, 2); // D Dorian: D E F G A B C
+        scales.drill = ScaleDrill::Degree;
+        scales.target_degree = 4; // degree 5 = A
+        scales.reset_state();
+        assert_eq!(scales.feedback(), "Find degree 5 of D Dorian.");
+        assert_eq!(scales.expected_pc(), Some(9)); // A
+                                                   // Playing E (degree 2) explains which degree it was.
+        scales.handle_event(MidiEvent::NoteOn {
+            note: 64,
+            velocity: 90,
+        });
+        assert!(!scales.solved());
+        assert!(scales.feedback().contains("degree 2"));
+        scales.handle_event(MidiEvent::NoteOff { note: 64 });
+        // Playing A solves it.
+        scales.handle_event(MidiEvent::NoteOn {
+            note: 69,
+            velocity: 90,
+        });
+        assert!(scales.solved());
+        assert_eq!(scales.feedback(), "Degree 5 is A ✓");
+        // Changing drill resets.
+        scales.drill = ScaleDrill::FullScale;
+        scales.reset_state();
+        assert_eq!(scales.feedback(), "Play D Dorian from D to D.");
+        assert_eq!(scales.expected_pc(), Some(2));
     }
 
     #[test]

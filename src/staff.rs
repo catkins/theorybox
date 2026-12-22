@@ -248,6 +248,16 @@ pub fn voice_scale(names: &[String]) -> Vec<StaffPitch> {
         .collect()
 }
 
+/// Position a single spelled note on the staff (nice octave for a reference).
+pub fn single_pitch(name: &str) -> Option<StaffPitch> {
+    let (pos, _) = root_position(name);
+    Some(StaffPitch {
+        name: name.to_string(),
+        octave: octave_for_pos(pos),
+        pos,
+    })
+}
+
 fn staff_lines() -> Vec<AnyElement> {
     (0..5)
         .map(|i| {
@@ -388,7 +398,7 @@ fn render_pitch(
 
 /// Lay out and render one bar's chord notes, staggering accidentals into
 /// separate columns when their glyphs would collide vertically.
-fn render_chord_pitches(bar: &StaffChord) -> Vec<AnyElement> {
+fn render_chord_pitches(bar: &StaffChord, x_ratio: f32) -> Vec<AnyElement> {
     let mut order: Vec<(usize, f32, f32)> = bar
         .pitches
         .iter()
@@ -437,7 +447,7 @@ fn render_chord_pitches(bar: &StaffChord) -> Vec<AnyElement> {
                 let prior: f32 = column_widths.iter().take(col).map(|w| w + 2.0).sum();
                 -NOTEHEAD_HALF_WIDTH - 2.0 - prior - info.width * LINE_GAP
             });
-            render_pitch(pitch, 0.44, bar.state, None, false, accidental_left)
+            render_pitch(pitch, x_ratio, bar.state, None, false, accidental_left)
         })
         .collect()
 }
@@ -446,13 +456,14 @@ fn render_chord_pitches(bar: &StaffChord) -> Vec<AnyElement> {
 /// per bar, with chord symbols above and note names below.
 pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
     let bar_count = bars.len().max(1);
+    let note_ratio = if bar_count == 1 { 0.5 } else { 0.44 };
 
     let notes_and_symbols: Vec<AnyElement> = bars
         .iter()
         .enumerate()
         .map(|(i, bar)| {
             let is_last = i + 1 == bar_count;
-            let notes: Vec<AnyElement> = render_chord_pitches(bar);
+            let notes: Vec<AnyElement> = render_chord_pitches(bar, note_ratio);
             let chord_stem: Option<AnyElement> = if bar.pitches.is_empty() {
                 None
             } else {
@@ -477,7 +488,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
                 Some(
                     div()
                         .absolute()
-                        .left(relative(0.44))
+                        .left(relative(note_ratio))
                         .top(px(0.0))
                         .w(px(0.0))
                         .h(px(0.0))

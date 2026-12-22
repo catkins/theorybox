@@ -8,10 +8,15 @@ use gpui::{
     Render, Window,
 };
 
+use crate::chord_builder::ChordBuilder;
+use crate::chords::ChordTrainer;
 use crate::ear_training::EarTraining;
+use crate::intervals::IntervalTrainer;
 use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevice};
+use crate::roman::RomanTrainer;
 use crate::scales::ScalesTraining;
 use crate::theme;
+use crate::voice_leading::VoiceLeading;
 
 /// Computer-keyboard piano mapping: classic `A W S E D F T G Y H U J K` layout,
 /// plus the next few keys up to E5.
@@ -38,13 +43,23 @@ const KEYBOARD_NOTES: &[(&str, u8)] = &[
 /// App modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    EarTraining,
+    ChordTrainer,
     Scales,
+    ChordBuilder,
+    Intervals,
+    RomanNumerals,
+    EarTraining,
+    VoiceLeading,
 }
 
 pub struct TheoryBox {
-    ear_training: Entity<EarTraining>,
+    chord_trainer: Entity<ChordTrainer>,
     scales: Entity<ScalesTraining>,
+    chord_builder: Entity<ChordBuilder>,
+    intervals: Entity<IntervalTrainer>,
+    roman: Entity<RomanTrainer>,
+    ear_training: Entity<EarTraining>,
+    voice_leading: Entity<VoiceLeading>,
     mode: Mode,
     focus_handle: FocusHandle,
 
@@ -87,8 +102,13 @@ impl TheoryBox {
             (None, None)
         };
         let midi_ports = scanner.as_ref().map(|s| s.ports()).unwrap_or_default();
-        let ear_training = cx.new(|_| EarTraining::new());
+        let chord_trainer = cx.new(|_| ChordTrainer::new());
         let scales = cx.new(|_| ScalesTraining::new());
+        let chord_builder = cx.new(|_| ChordBuilder::new());
+        let intervals = cx.new(|_| IntervalTrainer::new());
+        let roman = cx.new(|_| RomanTrainer::new());
+        let ear_training = cx.new(|_| EarTraining::new());
+        let voice_leading = cx.new(|_| VoiceLeading::new());
         let focus_handle = cx.focus_handle();
 
         if hardware {
@@ -98,9 +118,14 @@ impl TheoryBox {
         }
 
         Self {
-            ear_training,
+            chord_trainer,
             scales,
-            mode: Mode::EarTraining,
+            chord_builder,
+            intervals,
+            roman,
+            ear_training,
+            voice_leading,
+            mode: Mode::ChordTrainer,
             focus_handle,
             usb_devices: Vec::new(),
             usb_error: None,
@@ -186,6 +211,39 @@ impl TheoryBox {
         .detach();
     }
 
+    fn route_midi(&mut self, event: MidiEvent, cx: &mut Context<Self>) {
+        match self.mode {
+            Mode::ChordTrainer => {
+                self.chord_trainer
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::Scales => {
+                self.scales
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::ChordBuilder => {
+                self.chord_builder
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::Intervals => {
+                self.intervals
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::RomanNumerals => {
+                self.roman
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::EarTraining => {
+                self.ear_training
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+            Mode::VoiceLeading => {
+                self.voice_leading
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
+        }
+    }
+
     fn spawn_midi_drain(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -197,16 +255,7 @@ impl TheoryBox {
                     Err(_) => break,
                 };
             for event in events {
-                let _ = this.update(cx, |this, cx| match this.mode {
-                    Mode::EarTraining => {
-                        this.ear_training
-                            .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
-                    }
-                    Mode::Scales => {
-                        this.scales
-                            .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
-                    }
-                });
+                let _ = this.update(cx, |this, cx| this.route_midi(event, cx));
             }
         })
         .detach();
@@ -273,8 +322,13 @@ impl TheoryBox {
     }
 
     fn clear_all_held(&mut self, cx: &mut Context<Self>) {
-        self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
-        self.scales.update(cx, |scales, cx| scales.clear_held(cx));
+        self.chord_trainer.update(cx, |v, cx| v.clear_held(cx));
+        self.scales.update(cx, |v, cx| v.clear_held(cx));
+        self.chord_builder.update(cx, |v, cx| v.clear_held(cx));
+        self.intervals.update(cx, |v, cx| v.clear_held(cx));
+        self.roman.update(cx, |v, cx| v.clear_held(cx));
+        self.ear_training.update(cx, |v, cx| v.clear_held(cx));
+        self.voice_leading.update(cx, |v, cx| v.clear_held(cx));
     }
 
     /// Switch the active training mode.
@@ -284,7 +338,35 @@ impl TheoryBox {
         }
         self.clear_all_held(cx);
         self.mode = mode;
+        if mode == Mode::EarTraining {
+            self.ear_training.update(cx, |quiz, cx| quiz.activate(cx));
+        }
         cx.notify();
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn chord_trainer(&self) -> Entity<ChordTrainer> {
+        self.chord_trainer.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn scales(&self) -> Entity<ScalesTraining> {
+        self.scales.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn chord_builder(&self) -> Entity<ChordBuilder> {
+        self.chord_builder.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn intervals(&self) -> Entity<IntervalTrainer> {
+        self.intervals.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn roman(&self) -> Entity<RomanTrainer> {
+        self.roman.clone()
     }
 
     #[cfg(feature = "sim")]
@@ -293,8 +375,8 @@ impl TheoryBox {
     }
 
     #[cfg(feature = "sim")]
-    pub fn scales(&self) -> Entity<ScalesTraining> {
-        self.scales.clone()
+    pub fn voice_leading(&self) -> Entity<VoiceLeading> {
+        self.voice_leading.clone()
     }
 
     // ---- Simulator hooks (only compiled with the `sim` feature) ----
@@ -332,45 +414,54 @@ impl TheoryBox {
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
                 match self.mode {
-                    Mode::EarTraining => {
-                        self.ear_training
-                            .update(cx, |ear, cx| ear.select_progression(index, cx));
+                    Mode::ChordTrainer => {
+                        self.chord_trainer
+                            .update(cx, |view, cx| view.select_progression(index, cx));
                     }
                     Mode::Scales => {
                         self.scales
-                            .update(cx, |scales, cx| scales.select_scale(index, cx));
+                            .update(cx, |view, cx| view.select_scale(index, cx));
                     }
+                    _ => {}
                 }
             }
             "n" => match self.mode {
-                Mode::EarTraining => {
-                    self.ear_training.update(cx, |ear, cx| ear.new_key(cx));
+                Mode::ChordTrainer => {
+                    self.chord_trainer.update(cx, |v, cx| v.new_key(cx));
                 }
                 Mode::Scales => {
-                    self.scales.update(cx, |scales, cx| scales.new_root(cx));
+                    self.scales.update(cx, |v, cx| v.new_root(cx));
+                }
+                Mode::ChordBuilder => {
+                    self.chord_builder.update(cx, |v, cx| v.new_chord(cx));
+                }
+                Mode::Intervals => {
+                    self.intervals.update(cx, |v, cx| v.new_interval(cx));
+                }
+                Mode::RomanNumerals => {
+                    self.roman.update(cx, |v, cx| v.new_question(cx));
+                }
+                Mode::EarTraining => {
+                    self.ear_training.update(cx, |v, cx| v.next_question(cx));
+                }
+                Mode::VoiceLeading => {
+                    self.voice_leading.update(cx, |v, cx| v.new_exercise(cx));
                 }
             },
             "m" => {
-                if self.mode == Mode::EarTraining {
-                    self.ear_training.update(cx, |ear, cx| ear.toggle_mode(cx));
+                if self.mode == Mode::ChordTrainer {
+                    self.chord_trainer.update(cx, |v, cx| v.toggle_mode(cx));
                 }
             }
             _ => {
                 if let Some(note) = Self::note_for_key(&key) {
-                    let event = MidiEvent::NoteOn {
-                        note,
-                        velocity: 100,
-                    };
-                    match self.mode {
-                        Mode::EarTraining => {
-                            self.ear_training
-                                .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
-                        }
-                        Mode::Scales => {
-                            self.scales
-                                .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
-                        }
-                    }
+                    self.route_midi(
+                        MidiEvent::NoteOn {
+                            note,
+                            velocity: 100,
+                        },
+                        cx,
+                    );
                 }
             }
         }
@@ -381,17 +472,7 @@ impl TheoryBox {
         // otherwise a modifier press could strand a held note.
         let key = event.keystroke.key.to_lowercase();
         if let Some(note) = Self::note_for_key(&key) {
-            let event = MidiEvent::NoteOff { note };
-            match self.mode {
-                Mode::EarTraining => {
-                    self.ear_training
-                        .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
-                }
-                Mode::Scales => {
-                    self.scales
-                        .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
-                }
-            }
+            self.route_midi(MidiEvent::NoteOff { note }, cx);
         }
     }
 
@@ -532,13 +613,15 @@ impl TheoryBox {
             .collect();
 
         div()
+            .id("sidebar")
+            .overflow_y_scroll()
             .w(px(300.0))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .gap_5()
-            .p_5()
+            .gap_4()
+            .p_4()
             .bg(rgb(theme::SIDEBAR_BG))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
@@ -592,33 +675,28 @@ impl TheoryBox {
                     .flex_col()
                     .gap_2()
                     .child(section_label("MODE"))
-                    .children(
-                        [
-                            (Mode::EarTraining, "♫", "Ear Training", "Chord progressions"),
-                            (Mode::Scales, "♩", "Scales & Modes", "Scales & intervals"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (mode, icon, title, subtitle))| {
+                    .children({
+                        let modes = [
+                            (Mode::ChordTrainer, "♫", "Chord Progressions"),
+                            (Mode::Scales, "♩", "Scales & Modes"),
+                            (Mode::ChordBuilder, "♬", "Chord Builder"),
+                            (Mode::Intervals, "↔", "Intervals"),
+                            (Mode::RomanNumerals, "IV", "Roman Numerals"),
+                            (Mode::EarTraining, "♪", "Ear Training"),
+                            (Mode::VoiceLeading, "⇄", "Voice Leading"),
+                        ];
+                        modes.into_iter().enumerate().map(move |(i, (mode, icon, title))| {
                             let selected = self.mode == mode;
                             let entity = cx.entity();
                             div()
                                 .id(("mode-nav", i))
-                                .debug_selector(move || {
-                                    format!(
-                                        "mode-{}",
-                                        if mode == Mode::EarTraining {
-                                            "ear"
-                                        } else {
-                                            "scales"
-                                        }
-                                    )
-                                })
+                                .debug_selector(move || format!("mode-{}", i))
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap_3()
-                                .p_3()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
                                 .rounded_lg()
                                 .bg(rgb(if selected {
                                     theme::ACCENT_DIM
@@ -639,8 +717,8 @@ impl TheoryBox {
                                 })
                                 .child(
                                     div()
-                                        .w(px(28.0))
-                                        .h(px(28.0))
+                                        .w(px(22.0))
+                                        .h(px(22.0))
                                         .flex_none()
                                         .flex()
                                         .items_center()
@@ -651,7 +729,7 @@ impl TheoryBox {
                                         } else {
                                             theme::SURFACE_HOVER
                                         }))
-                                        .text_base()
+                                        .text_size(px(11.0))
                                         .text_color(rgb(if selected {
                                             theme::ACCENT_BRIGHT
                                         } else {
@@ -661,29 +739,21 @@ impl TheoryBox {
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(if selected {
-                                                    theme::TEXT
-                                                } else {
-                                                    theme::TEXT_SECONDARY
-                                                }))
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                .child(subtitle),
-                                        ),
+                                        .text_sm()
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(if selected {
+                                            theme::TEXT
+                                        } else {
+                                            theme::TEXT_SECONDARY
+                                        }))
+                                        .child(title),
                                 )
-                        }),
-                    ),
+                        })
+                    }),
             )
             // MIDI input
             .child(
@@ -857,11 +927,26 @@ impl TheoryBox {
                             .text_size(px(11.0))
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child(match self.mode {
-                                Mode::EarTraining => {
+                                Mode::ChordTrainer => {
                                     "Play all four notes of each chord together. Keys: 1–8 progression · M major/minor · N new key · A–K notes."
                                 }
                                 Mode::Scales => {
                                     "Play each scale note in order, root to root. Keys: 1–9 scale · N new root · A–K notes."
+                                }
+                                Mode::ChordBuilder => {
+                                    "Build the named chord with the right bass for its inversion. N new chord · A–K notes · Hear chord to listen."
+                                }
+                                Mode::Intervals => {
+                                    "Play the root plus the interval above or below it. N new interval · A–K notes · Hear interval to listen."
+                                }
+                                Mode::RomanNumerals => {
+                                    "Play the four chord tones for the Roman numeral in the shown key. N new numeral · A–K notes."
+                                }
+                                Mode::EarTraining => {
+                                    "Listen, pick the answer or play back the notes. N next question · A–K answer playback."
+                                }
+                                Mode::VoiceLeading => {
+                                    "Connect the chords in order; keep every voice within 2 semitones. N new exercise · A–K notes."
                                 }
                             }),
                     ),
@@ -902,8 +987,13 @@ impl Render for TheoryBox {
                     .min_w(px(0.0))
                     .h_full()
                     .child(match self.mode {
-                        Mode::EarTraining => self.ear_training.clone().into_any_element(),
+                        Mode::ChordTrainer => self.chord_trainer.clone().into_any_element(),
                         Mode::Scales => self.scales.clone().into_any_element(),
+                        Mode::ChordBuilder => self.chord_builder.clone().into_any_element(),
+                        Mode::Intervals => self.intervals.clone().into_any_element(),
+                        Mode::RomanNumerals => self.roman.clone().into_any_element(),
+                        Mode::EarTraining => self.ear_training.clone().into_any_element(),
+                        Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
                     }),
             )
     }

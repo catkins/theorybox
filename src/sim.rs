@@ -2,7 +2,7 @@
 //!
 //! Boots the real `TheoryBox` view inside gpui's `VisualTestAppContext`
 //! (offscreen Metal rendering, deterministic scheduler), drives a full
-//! ear-training session with synthetic MIDI events and UI state changes,
+//! chord-progression and scales/modes session with synthetic MIDI events and UI state changes,
 //! captures real rendered PNG screenshots, and asserts the app state at each
 //! step. Runs without a visible window or any accessibility permissions.
 //!
@@ -18,12 +18,17 @@ use gpui::{
 };
 
 use crate::app::{Mode as AppMode, TheoryBox};
-use crate::ear_training::EarTraining;
+use crate::chord_builder::ChordBuilder;
+use crate::chords::ChordTrainer;
+use crate::ear_training::{EarTraining, QuizKind};
+use crate::intervals::IntervalTrainer;
 use crate::midi::{MidiEvent, MidiPortInfo};
-use crate::scales::ScalesTraining;
+use crate::roman::RomanTrainer;
+use crate::scales::{ScaleDrill, ScalesTraining};
 use crate::staff;
 use crate::theme;
-use crate::theory::{self, Key};
+use crate::theory::{self, Key, Mode, SCALES};
+use crate::voice_leading::VoiceLeading;
 
 pub fn requested_output_dir() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -42,8 +47,13 @@ struct Sim {
     cx: VisualTestAppContext,
     window: AnyWindowHandle,
     root: Entity<TheoryBox>,
-    ear: Entity<EarTraining>,
+    chords: Entity<ChordTrainer>,
     scales: Entity<ScalesTraining>,
+    builder: Entity<ChordBuilder>,
+    intervals: Entity<IntervalTrainer>,
+    roman: Entity<RomanTrainer>,
+    ear: Entity<EarTraining>,
+    voice: Entity<VoiceLeading>,
     out_dir: PathBuf,
     checks: usize,
 }
@@ -58,16 +68,26 @@ impl Sim {
             cx.new(TheoryBox::new_sim)
         })?;
         let root = window.root(&mut cx)?;
-        let ear = cx.update(|app| root.read(app).ear_training());
+        let chords = cx.update(|app| root.read(app).chord_trainer());
         let scales = cx.update(|app| root.read(app).scales());
+        let builder = cx.update(|app| root.read(app).chord_builder());
+        let intervals = cx.update(|app| root.read(app).intervals());
+        let roman = cx.update(|app| root.read(app).roman());
+        let ear = cx.update(|app| root.read(app).ear_training());
+        let voice = cx.update(|app| root.read(app).voice_leading());
         let handle: AnyWindowHandle = window.into();
         cx.run_until_parked();
         Ok(Self {
             cx,
             window: handle,
             root,
-            ear,
+            chords,
             scales,
+            builder,
+            intervals,
+            roman,
+            ear,
+            voice,
             out_dir: out_dir.to_path_buf(),
             checks: 0,
         })
@@ -83,16 +103,19 @@ impl Sim {
         }
     }
 
-    fn update_ear(&mut self, f: impl FnOnce(&mut EarTraining, &mut gpui::Context<EarTraining>)) {
-        self.ear.update(&mut self.cx, |ear, cx| {
-            f(ear, cx);
+    fn update_chords(
+        &mut self,
+        f: impl FnOnce(&mut ChordTrainer, &mut gpui::Context<ChordTrainer>),
+    ) {
+        self.chords.update(&mut self.cx, |chords, cx| {
+            f(chords, cx);
             cx.notify();
         });
         self.cx.run_until_parked();
     }
 
     fn send_midi(&mut self, event: MidiEvent) {
-        self.update_ear(|ear, cx| ear.handle_midi_event(event, cx));
+        self.update_chords(|ear, cx| ear.handle_midi_event(event, cx));
     }
 
     fn note_on(&mut self, note: u8) {
@@ -118,9 +141,9 @@ impl Sim {
         }
     }
 
-    fn ear_read<R>(&self, f: impl FnOnce(&EarTraining) -> R) -> R {
-        let ear = self.ear.clone();
-        self.cx.read(|app| f(ear.read(app)))
+    fn chords_read<R>(&self, f: impl FnOnce(&ChordTrainer) -> R) -> R {
+        let chords = self.chords.clone();
+        self.cx.read(|app| f(chords.read(app)))
     }
 
     fn update_scales(
@@ -141,6 +164,103 @@ impl Sim {
     fn scales_read<R>(&self, f: impl FnOnce(&ScalesTraining) -> R) -> R {
         let scales = self.scales.clone();
         self.cx.read(|app| f(scales.read(app)))
+    }
+
+    fn update_builder(
+        &mut self,
+        f: impl FnOnce(&mut ChordBuilder, &mut gpui::Context<ChordBuilder>),
+    ) {
+        self.builder.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn builder_read<R>(&self, f: impl FnOnce(&ChordBuilder) -> R) -> R {
+        let e = self.builder.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn send_builder_midi(&mut self, event: MidiEvent) {
+        self.update_builder(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn update_intervals(
+        &mut self,
+        f: impl FnOnce(&mut IntervalTrainer, &mut gpui::Context<IntervalTrainer>),
+    ) {
+        self.intervals.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn intervals_read<R>(&self, f: impl FnOnce(&IntervalTrainer) -> R) -> R {
+        let e = self.intervals.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn send_intervals_midi(&mut self, event: MidiEvent) {
+        self.update_intervals(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn update_roman(
+        &mut self,
+        f: impl FnOnce(&mut RomanTrainer, &mut gpui::Context<RomanTrainer>),
+    ) {
+        self.roman.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn roman_read<R>(&self, f: impl FnOnce(&RomanTrainer) -> R) -> R {
+        let e = self.roman.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn send_roman_midi(&mut self, event: MidiEvent) {
+        self.update_roman(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn update_ear(&mut self, f: impl FnOnce(&mut EarTraining, &mut gpui::Context<EarTraining>)) {
+        self.ear.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn ear_read<R>(&self, f: impl FnOnce(&EarTraining) -> R) -> R {
+        let e = self.ear.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn send_ear_midi(&mut self, event: MidiEvent) {
+        self.update_ear(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn update_voice(
+        &mut self,
+        f: impl FnOnce(&mut VoiceLeading, &mut gpui::Context<VoiceLeading>),
+    ) {
+        self.voice.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn voice_read<R>(&self, f: impl FnOnce(&VoiceLeading) -> R) -> R {
+        let e = self.voice.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn send_voice_midi(&mut self, event: MidiEvent) {
+        self.update_voice(|v, cx| v.handle_midi_event(event, cx));
     }
 
     fn screenshot(&mut self, name: &str) -> Result<()> {
@@ -217,20 +337,20 @@ pub fn run(out_dir: &Path) -> Result<()> {
     let mut sim = Sim::new(out_dir)?;
 
     // ---- 1. Start state: Bb major, ii – V – I ----
-    sim.update_ear(|ear, _| {
+    sim.update_chords(|ear, _| {
         ear.set_key(Key::major(10)); // Bb major
         ear.set_progression(0); // ii – V – I
     });
     sim.check(
-        sim.ear_read(|ear| ear.key().label()) == "Bb major",
+        sim.chords_read(|ear| ear.key().label()) == "Bb major",
         "key is Bb major",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.chords().len() == 3 && ear.detected() == 0),
+        sim.chords_read(|ear| ear.chords().len() == 3 && ear.detected() == 0),
         "ii–V–I loaded with 3 chords and nothing detected",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.live_hint()) == "Next up: ii Cm7 — C · Eb · G · Bb",
+        sim.chords_read(|ear| ear.live_hint()) == "Next up: ii Cm7 — C · Eb · G · Bb",
         "hint prompts for the first chord tones",
     )?;
     sim.screenshot("01-start")?;
@@ -240,13 +360,13 @@ pub fn run(out_dir: &Path) -> Result<()> {
     let c4 = sim.find_quad_center(theme::PIANO_WHITE, 30.0, 100.0)?;
     sim.mouse_down(c4);
     sim.check(
-        sim.ear_read(|ear| ear.held() == [60]),
+        sim.chords_read(|ear| ear.held() == [60]),
         "mouse down on the C4 key holds MIDI note 60",
     )?;
     sim.screenshot("02-key-held")?;
     sim.mouse_up(c4);
     sim.check(
-        sim.ear_read(|ear| ear.held().is_empty()),
+        sim.chords_read(|ear| ear.held().is_empty()),
         "mouse up on the C4 key releases the note",
     )?;
 
@@ -254,17 +374,17 @@ pub fn run(out_dir: &Path) -> Result<()> {
     let db4 = sim.find_quad_center(theme::PIANO_BLACK, 15.0, 50.0)?;
     sim.mouse_down(db4);
     sim.check(
-        sim.ear_read(|ear| ear.held() == [61]),
+        sim.chords_read(|ear| ear.held() == [61]),
         "mouse down on the Db4 key holds only MIDI note 61",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.live_hint()) == "Held Db — add C · Eb · G · Bb · release Db",
+        sim.chords_read(|ear| ear.live_hint()) == "Held Db — add C · Eb · G · Bb · release Db",
         "wrong held note is called out in the live hint",
     )?;
     sim.screenshot("03-wrong-note")?;
     sim.mouse_up(db4);
     sim.check(
-        sim.ear_read(|ear| ear.held().is_empty()),
+        sim.chords_read(|ear| ear.held().is_empty()),
         "releasing the black key clears held notes",
     )?;
 
@@ -288,24 +408,24 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.cx.simulate_event(sim.window, key_down("a"));
     sim.cx.run_until_parked();
     sim.check(
-        sim.ear_read(|ear| ear.held() == [60]),
+        sim.chords_read(|ear| ear.held() == [60]),
         "computer key 'a' plays C4",
     )?;
     sim.cx.simulate_event(sim.window, key_up("a"));
     sim.cx.run_until_parked();
     sim.check(
-        sim.ear_read(|ear| ear.held().is_empty()),
+        sim.chords_read(|ear| ear.held().is_empty()),
         "releasing 'a' stops C4",
     )?;
 
     // ---- 3. Partial chord via MIDI: C Eb G held, missing Bb ----
     sim.play_chord(&[60, 63, 67]);
     sim.check(
-        sim.ear_read(|ear| ear.detected() == 0 && ear.held().len() == 3),
+        sim.chords_read(|ear| ear.detected() == 0 && ear.held().len() == 3),
         "partial chord does not advance",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.live_hint()) == "Held C · Eb · G — add Bb",
+        sim.chords_read(|ear| ear.live_hint()) == "Held C · Eb · G — add Bb",
         "live hint lists the missing chord tone",
     )?;
     sim.screenshot("04-partial-chord")?;
@@ -313,11 +433,11 @@ pub fn run(out_dir: &Path) -> Result<()> {
     // ---- 3. Complete ii: Cm7 ----
     sim.note_on(70); // Bb
     sim.check(
-        sim.ear_read(|ear| ear.detected() == 1),
+        sim.chords_read(|ear| ear.detected() == 1),
         "completing Cm7 advances to chord 2",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.feedback().to_string()) == "ii Cm7 ✓",
+        sim.chords_read(|ear| ear.feedback().to_string()) == "ii Cm7 ✓",
         "feedback confirms chord ii",
     )?;
     sim.screenshot("05-first-chord")?;
@@ -325,12 +445,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
     // ---- 4. Play V: F7 ----
     sim.release_chord(&[60, 63, 67, 70]);
     sim.check(
-        sim.ear_read(|ear| ear.detected() == 1 && ear.held().is_empty()),
+        sim.chords_read(|ear| ear.detected() == 1 && ear.held().is_empty()),
         "releasing notes clears held state without advancing",
     )?;
     sim.play_chord(&[65, 69, 72, 75]); // F A C Eb
     sim.check(
-        sim.ear_read(|ear| ear.detected() == 2),
+        sim.chords_read(|ear| ear.detected() == 2),
         "playing F7 advances to chord 3",
     )?;
     sim.screenshot("06-second-chord")?;
@@ -339,11 +459,11 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.release_chord(&[65, 69, 72, 75]);
     sim.play_chord(&[58, 62, 65, 69]); // Bb D F A
     sim.check(
-        sim.ear_read(|ear| ear.solved() && ear.detected() == 3),
+        sim.chords_read(|ear| ear.solved() && ear.detected() == 3),
         "playing Bbmaj7 solves the progression",
     )?;
     sim.check(
-        sim.ear_read(|ear| ear.feedback().starts_with("Nice! You played ii – V – I")),
+        sim.chords_read(|ear| ear.feedback().starts_with("Nice! You played ii – V – I")),
         "solved feedback celebrates completion",
     )?;
     sim.screenshot("07-solved")?;
@@ -353,7 +473,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.cx.simulate_keystrokes(sim.window, "3");
     sim.cx.run_until_parked();
     sim.check(
-        sim.ear_read(|ear| {
+        sim.chords_read(|ear| {
             ear.progression_index() == 2
                 && ear.chords().len() == 4
                 && ear.detected() == 0
@@ -365,22 +485,22 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.screenshot("08-progression-switched")?;
 
     // ---- 7. New key via keyboard shortcut ----
-    let previous_key = sim.ear_read(|ear| ear.key());
+    let previous_key = sim.chords_read(|ear| ear.key());
     sim.cx.simulate_keystrokes(sim.window, "n");
     sim.cx.run_until_parked();
-    let new_key = sim.ear_read(|ear| ear.key());
+    let new_key = sim.chords_read(|ear| ear.key());
     sim.check(
-        new_key != previous_key && sim.ear_read(|ear| ear.detected() == 0),
+        new_key != previous_key && sim.chords_read(|ear| ear.detected() == 0),
         "pressing 'n' picks a different key and resets progress",
     )?;
     sim.screenshot("09-new-key")?;
 
     // ---- 8. Minor mode and minor progressions ----
-    let mode_before = sim.ear_read(|ear| ear.key().mode);
+    let mode_before = sim.chords_read(|ear| ear.key().mode);
     sim.cx.simulate_keystrokes(sim.window, "m");
     sim.cx.run_until_parked();
     sim.check(
-        sim.ear_read(|ear| {
+        sim.chords_read(|ear| {
             ear.key().mode == mode_before.other()
                 && ear.detected() == 0
                 && theory::progressions_for(ear.key().mode).len() >= 8
@@ -390,12 +510,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.screenshot("10-minor-mode")?;
 
     // A minor, i – iv – V – i: check spelling, chord names, and detection.
-    sim.update_ear(|ear, _| {
+    sim.update_chords(|ear, _| {
         ear.set_key(Key::minor(9));
         ear.set_progression(0);
     });
     sim.check(
-        sim.ear_read(|ear| {
+        sim.chords_read(|ear| {
             let names: Vec<_> = ear.chords().iter().map(|c| c.name.as_str()).collect();
             ear.key().label() == "A minor" && names == ["Am7", "Dm7", "E7", "Am7"]
         }),
@@ -403,7 +523,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
     )?;
     sim.play_chord(&[57, 60, 64, 67]); // A C E G
     sim.check(
-        sim.ear_read(|ear| ear.detected() == 1 && ear.feedback() == "i Am7 ✓"),
+        sim.chords_read(|ear| ear.detected() == 1 && ear.feedback() == "i Am7 ✓"),
         "playing Am7 advances the minor progression",
     )?;
     sim.screenshot("11-minor-chord")?;
@@ -434,6 +554,18 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "sidebar shows connected MIDI ports",
     )?;
     sim.screenshot("12-midi-connected")?;
+
+    // Chord-mode circle of fifths: selecting a tonic keeps mode/progression.
+    sim.update_chords(|chords, cx| chords.select_key(2, cx)); // D
+    sim.check(
+        sim.chords_read(|c| {
+            c.key().tonic == 2
+                && c.key().mode == Mode::Minor
+                && c.progression_index() == 0
+                && c.detected() == 0
+        }),
+        "selecting a key on the chord-mode circle of fifths keeps mode and progression",
+    )?;
 
     // ---- 10. Scales & Modes module ----
     sim.root.update(&mut sim.cx, |app, cx| {
@@ -513,6 +645,182 @@ pub fn run(out_dir: &Path) -> Result<()> {
         sim.scales_read(|s| s.root() != root_before && s.step() == 0),
         "pressing 'n' in Scales mode picks a new root",
     )?;
+
+    // ---- 11. Scale degree finder ----
+    sim.update_scales(|s, cx| s.set_drill(ScaleDrill::Degree, cx));
+    let (s_root, s_idx, deg) = sim.scales_read(|s| (s.root(), s.scale_index(), s.target_degree()));
+    let offsets = SCALES[s_idx].intervals;
+    let expected_pc = (s_root + offsets[deg]) % 12;
+    let wrong_pc = (s_root + offsets[(deg + 1) % 7]) % 12;
+    sim.send_scales_midi(MidiEvent::NoteOn {
+        note: 60 + wrong_pc,
+        velocity: 100,
+    });
+    sim.send_scales_midi(MidiEvent::NoteOff {
+        note: 60 + wrong_pc,
+    });
+    sim.check(
+        sim.scales_read(|s| !s.solved() && s.feedback().contains("degree")),
+        "wrong scale degree is explained",
+    )?;
+    sim.send_scales_midi(MidiEvent::NoteOn {
+        note: 60 + expected_pc,
+        velocity: 100,
+    });
+    sim.send_scales_midi(MidiEvent::NoteOff {
+        note: 60 + expected_pc,
+    });
+    sim.check(
+        sim.scales_read(|s| s.solved() && s.feedback().starts_with("Degree ")),
+        "playing the requested scale degree solves the degree drill",
+    )?;
+    sim.screenshot("16-scale-degree")?;
+    sim.update_scales(|s, cx| s.set_drill(ScaleDrill::FullScale, cx));
+
+    // ---- 12. Chord Builder ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::ChordBuilder, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_builder(|b, _| b.set_target(10, 4, 1)); // Bb Major 7th, 1st inversion
+    let target = sim.builder_read(|b| b.target_midi());
+    for &note in &target {
+        sim.send_builder_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+    sim.check(
+        sim.builder_read(|b| b.solved() && b.feedback().contains("Bb Major 7th")),
+        "building Bb Major 7th in 1st inversion succeeds",
+    )?;
+    sim.screenshot("17-chord-builder")?;
+    for note in target {
+        sim.send_builder_midi(MidiEvent::NoteOff { note });
+    }
+
+    // ---- 13. Intervals ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::Intervals, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_intervals(|t, _| t.set_target(0, 3, true)); // Major 3rd above C
+    sim.send_intervals_midi(MidiEvent::NoteOn {
+        note: 60,
+        velocity: 100,
+    });
+    sim.send_intervals_midi(MidiEvent::NoteOn {
+        note: 64,
+        velocity: 100,
+    });
+    sim.check(
+        sim.intervals_read(|t| t.solved() && t.feedback() == "Major 3rd above C ✓"),
+        "playing C and E solves a Major 3rd above C",
+    )?;
+    sim.screenshot("18-intervals")?;
+
+    // ---- 14. Roman Numerals ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::RomanNumerals, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_roman(|r, _| r.set_target(Key::major(10), 1)); // ii in Bb = Cm7
+    for note in [60u8, 63, 67, 70] {
+        sim.send_roman_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+    sim.check(
+        sim.roman_read(|r| r.solved() && r.feedback() == "ii in Bb major is Cm7 ✓"),
+        "building ii in Bb major succeeds",
+    )?;
+    sim.screenshot("19-roman-numerals")?;
+
+    // ---- 15. True Ear Training ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::EarTraining, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.ear_read(|q| {
+            q.kind() == QuizKind::Intervals
+                && q.options().len() == 4
+                && !q.prompt().is_empty()
+                && q.score() == (0, 0)
+        }),
+        "ear training starts with a four-option interval question",
+    )?;
+    sim.screenshot("20-ear-training")?;
+    let correct = sim.ear_read(|q| q.correct_index());
+    let wrong = (correct + 1) % 4;
+    sim.update_ear(|q, cx| q.select_option(wrong, cx));
+    sim.check(
+        sim.ear_read(|q| q.answered() && !q.solved() && q.score() == (0, 1)),
+        "wrong quiz answer is scored and revealed",
+    )?;
+    sim.update_ear(|q, cx| q.set_kind(QuizKind::Playback, cx));
+    let playback = sim.ear_read(|q| q.playback_target().to_vec());
+    sim.check(
+        playback.len() == 4 && sim.ear_read(|q| q.kind() == QuizKind::Playback),
+        "Playback quiz generates a four-note pattern",
+    )?;
+    for note in playback {
+        sim.send_ear_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+        sim.send_ear_midi(MidiEvent::NoteOff { note });
+    }
+    sim.check(
+        sim.ear_read(|q| q.solved() && q.score() == (1, 2)),
+        "playing the heard pattern back solves the Playback quiz",
+    )?;
+    sim.screenshot("21-ear-playback")?;
+
+    // ---- 16. Voice Leading ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::VoiceLeading, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_voice(|vl, _| vl.set_exercise(Key::major(10), 0)); // Bb ii–V–I
+    for note in [60u8, 63, 67, 70] {
+        sim.send_voice_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+    for note in [60u8, 63, 67, 70] {
+        sim.send_voice_midi(MidiEvent::NoteOff { note });
+    }
+    sim.check(
+        sim.voice_read(|v| v.detected() == 1),
+        "voice leading accepts the first chord",
+    )?;
+    for note in [60u8, 63, 65, 69] {
+        sim.send_voice_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+    for note in [60u8, 63, 65, 69] {
+        sim.send_voice_midi(MidiEvent::NoteOff { note });
+    }
+    sim.check(
+        sim.voice_read(|v| v.detected() == 2),
+        "smooth F7 connects from Cm7",
+    )?;
+    for note in [58u8, 62, 65, 69] {
+        sim.send_voice_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+    sim.check(
+        sim.voice_read(|v| v.solved() && v.detected() == 3),
+        "smooth Bbmaj7 completes the voice-leading progression",
+    )?;
+    sim.screenshot("22-voice-leading")?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

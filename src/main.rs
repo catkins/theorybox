@@ -1,14 +1,22 @@
 //! TheoryBox — a little music theory trainer built on gpui.
 
 mod app;
+mod audio;
+mod chord_builder;
+mod chords;
+mod circle;
 mod ear_training;
+mod exercise;
 mod icon;
+mod intervals;
 mod midi;
 mod piano;
+mod roman;
 mod scales;
 mod staff;
 mod theme;
 mod theory;
+mod voice_leading;
 
 #[cfg(all(feature = "sim", target_os = "macos"))]
 mod sim;

@@ -177,6 +177,7 @@ impl Key {
     }
 
     /// The seven scale degrees spelled diatonically for this key.
+    #[allow(dead_code)] // kept as public theory API; exercised by unit tests
     pub fn scale_note_names(&self) -> Vec<String> {
         let root_name = self.name();
         spell_scale(&root_name, self.tonic % 12, &self.mode.scale_intervals())

@@ -1,249 +1,519 @@
-//! Mode 1: Ear Training.
-//!
-//! Pick a random key, see a chord progression, play it on your MIDI
-//! keyboard (or the on-screen piano). The app listens for note events and
-//! confirms each chord as you play it, in order.
+#![allow(dead_code)] // test/simulator accessors are compiled conditionally
+//! True ear training: listen to synthesized clips and identify what you heard,
+//! or play back a melodic pattern on the keyboard.
 
 use std::collections::BTreeSet;
 
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
+use crate::audio;
+use crate::chord_builder::{voiced_midi, QUALITIES};
+use crate::exercise::{
+    action_button, feedback_panel, page_header, piano_card, pill, section_label,
+};
+use crate::intervals::INTERVALS;
 use crate::midi::MidiEvent;
-use crate::piano::{self, PianoState};
-use crate::staff::{self, NoteState, StaffChord};
+use crate::piano::PianoState;
 use crate::theme;
-use crate::theory::{self, Chord, Key, Mode};
+use crate::theory::{self, Key, SCALES, SHARP_NAMES};
 
-fn progressions_for(key: &Key) -> &'static [theory::Progression] {
-    theory::progressions_for(key.mode)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuizKind {
+    Intervals,
+    ChordQuality,
+    Inversions,
+    Cadences,
+    Progressions,
+    ScalesModes,
+    KeySignatures,
+    Playback,
 }
 
-/// Unique pitch classes (0–11) of the notes currently held.
-fn held_pitch_classes(held: &[u8]) -> BTreeSet<u8> {
-    held.iter().map(|n| n % 12).collect()
+impl QuizKind {
+    pub const ALL: [QuizKind; 8] = [
+        QuizKind::Intervals,
+        QuizKind::ChordQuality,
+        QuizKind::Inversions,
+        QuizKind::Cadences,
+        QuizKind::Progressions,
+        QuizKind::ScalesModes,
+        QuizKind::KeySignatures,
+        QuizKind::Playback,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            QuizKind::Intervals => "Intervals",
+            QuizKind::ChordQuality => "Chord Quality",
+            QuizKind::Inversions => "Inversions",
+            QuizKind::Cadences => "Cadences",
+            QuizKind::Progressions => "Progressions",
+            QuizKind::ScalesModes => "Scales & Modes",
+            QuizKind::KeySignatures => "Key Signatures",
+            QuizKind::Playback => "Playback",
+        }
+    }
+
+    fn is_playback(self) -> bool {
+        matches!(self, QuizKind::Playback)
+    }
+
+    fn has_audio(self) -> bool {
+        !matches!(self, QuizKind::KeySignatures)
+    }
 }
 
-/// Does the set of held notes spell `chord` exactly?
-///
-/// Every chord tone must be sounding and no foreign note may be held, so
-/// leftover notes from the previous chord (or a wrong note) prevent a match.
-/// Octave doublings are ignored because only pitch classes matter.
-fn matches_chord(held: &[u8], chord: &Chord) -> bool {
-    let expected: BTreeSet<u8> = chord.pcs.iter().copied().collect();
-    held_pitch_classes(held) == expected
+#[derive(Clone, Default)]
+struct Question {
+    prompt: String,
+    options: Vec<String>,
+    correct: usize,
+    explanation: String,
+    blocks: Vec<Vec<u8>>,
+    step_secs: f32,
+    playback: Vec<u8>,
+    playback_names: Vec<String>,
 }
 
 pub struct EarTraining {
-    key: Key,
-    progression_index: usize,
-    chords: Vec<Chord>,
-    /// How many chords of the progression have been detected so far.
-    detected: usize,
-    /// Pitch classes that were held when the last chord was confirmed.
-    /// Used to avoid re-confirming the next chord without a fresh change.
-    detected_on: Option<BTreeSet<u8>>,
-    /// Notes currently held down (MIDI note numbers).
+    kind: QuizKind,
+    q: Question,
+    selected: Option<usize>,
+    answered: bool,
+    solved: bool,
+    correct_count: usize,
+    total_count: usize,
+    playback_pos: usize,
     held: Vec<u8>,
     feedback: String,
-    solved: bool,
+    hint: String,
+}
+
+fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let j = rand::random_range(0..=i);
+        items.swap(i, j);
+    }
+}
+
+fn four_choices(correct: &str, pool: &[String]) -> (Vec<String>, usize) {
+    let mut others: Vec<String> = pool
+        .iter()
+        .filter(|p| p.as_str() != correct)
+        .cloned()
+        .collect();
+    shuffle(&mut others);
+    let mut options = vec![correct.to_string()];
+    for item in others.into_iter().take(3) {
+        options.push(item);
+    }
+    shuffle(&mut options);
+    let correct_index = options.iter().position(|o| o == correct).unwrap_or(0);
+    (options, correct_index)
+}
+
+fn str_pool(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn signature_text(pc: u8) -> &'static str {
+    match pc % 12 {
+        0 => "no sharps or flats",
+        7 => "1 sharp",
+        2 => "2 sharps",
+        9 => "3 sharps",
+        4 => "4 sharps",
+        11 => "5 sharps",
+        6 => "6 sharps",
+        1 => "5 flats",
+        8 => "4 flats",
+        3 => "3 flats",
+        10 => "2 flats",
+        5 => "1 flat",
+        _ => "",
+    }
 }
 
 impl EarTraining {
     pub fn new() -> Self {
-        Self::with_key(Key::random(Mode::Major))
-    }
-
-    pub fn with_key(key: Key) -> Self {
         let mut this = Self {
-            key,
-            progression_index: 0,
-            chords: Vec::new(),
-            detected: 0,
-            detected_on: None,
+            kind: QuizKind::Intervals,
+            q: Question::default(),
+            selected: None,
+            answered: false,
+            solved: false,
+            correct_count: 0,
+            total_count: 0,
+            playback_pos: 0,
             held: Vec::new(),
             feedback: String::new(),
-            solved: false,
+            hint: String::new(),
         };
-        this.chords = this.chords_for(&key);
-        this.feedback = this.prompt();
+        this.generate();
         this
     }
 
-    fn chords_for(&self, key: &Key) -> Vec<Chord> {
-        progressions_for(key)[self.progression_index]
+    fn play_current(&self) {
+        if self.kind.has_audio() && !self.q.blocks.is_empty() {
+            audio::play(&self.q.blocks, self.q.step_secs);
+        }
+    }
+
+    fn generate(&mut self) {
+        self.selected = None;
+        self.answered = false;
+        self.solved = false;
+        self.playback_pos = 0;
+        self.held.clear();
+        self.q = Question::default();
+        match self.kind {
+            QuizKind::Intervals => self.gen_intervals(),
+            QuizKind::ChordQuality => self.gen_chord_quality(),
+            QuizKind::Inversions => self.gen_inversions(),
+            QuizKind::Cadences => self.gen_cadences(),
+            QuizKind::Progressions => self.gen_progressions(),
+            QuizKind::ScalesModes => self.gen_scales_modes(),
+            QuizKind::KeySignatures => self.gen_key_signatures(),
+            QuizKind::Playback => self.gen_playback(),
+        }
+        match self.kind {
+            QuizKind::KeySignatures => {
+                self.feedback = "Read the clue and pick the matching key signature.".into();
+                self.hint = "Choose one of the four keys.".into();
+            }
+            QuizKind::Playback => {
+                self.feedback = "Listen carefully to the melodic pattern.".into();
+                self.hint = "Press Hear again to replay, then play the notes in order.".into();
+            }
+            _ => {
+                self.feedback = "Listen, then choose the best answer.".into();
+                self.hint = "Press Hear again to replay the clip.".into();
+            }
+        }
+    }
+
+    fn gen_intervals(&mut self) {
+        let idx = rand::random_range(0..INTERVALS.len());
+        let (name, semis) = INTERVALS[idx];
+        let root = rand::random_range(0..12u8);
+        let root_midi = 60 + root;
+        self.q.prompt = "Which interval did you hear?".into();
+        self.q.blocks = vec![vec![root_midi], vec![root_midi + semis]];
+        self.q.step_secs = 0.55;
+        let pool: Vec<String> = INTERVALS.iter().map(|(n, _)| n.to_string()).collect();
+        let (options, correct) = four_choices(name, &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!("That was a {name} ({semis} semitones).");
+    }
+
+    fn gen_chord_quality(&mut self) {
+        let qi = rand::random_range(0..QUALITIES.len());
+        let quality = QUALITIES[qi];
+        let root = rand::random_range(0..12u8);
+        let notes = voiced_midi(root, quality.intervals, 0);
+        self.q.prompt = "Which chord quality did you hear?".into();
+        self.q.blocks = vec![notes];
+        self.q.step_secs = 1.25;
+        let pool = str_pool(&QUALITIES.iter().map(|q| q.name).collect::<Vec<_>>());
+        let (options, correct) = four_choices(quality.name, &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!(
+            "That was a {} on {}.",
+            quality.name,
+            Key::major(root).name()
+        );
+    }
+
+    fn gen_inversions(&mut self) {
+        let quality_indices = [4usize, 5, 6]; // maj7, m7, dom7
+        let quality = QUALITIES[quality_indices[rand::random_range(0..3)]];
+        let inversion = rand::random_range(0..4usize);
+        let root = rand::random_range(0..12u8);
+        let notes = voiced_midi(root, quality.intervals, inversion);
+        let labels = [
+            "Root position",
+            "1st inversion",
+            "2nd inversion",
+            "3rd inversion",
+        ];
+        self.q.prompt = "Which inversion did you hear?".into();
+        self.q.blocks = vec![notes.clone()];
+        self.q.step_secs = 1.25;
+        let pool = str_pool(&labels);
+        let (options, correct) = four_choices(labels[inversion], &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        let bass_name = Key::major(root).spell_pc(notes[0] % 12);
+        self.q.explanation = format!(
+            "{} in {} — {} in the bass.",
+            quality.name,
+            labels[inversion].to_lowercase(),
+            bass_name
+        );
+    }
+
+    fn gen_cadences(&mut self) {
+        let cadences: [(&str, usize, usize); 4] = [
+            ("Authentic cadence", 4, 0),
+            ("Plagal cadence", 3, 0),
+            ("Half cadence", 0, 4),
+            ("Deceptive cadence", 4, 5),
+        ];
+        let (name, d1, d2) = cadences[rand::random_range(0..cadences.len())];
+        let key = Key::major(rand::random_range(0..12u8));
+        let c1 = theory::chord_in_key(&key, d1);
+        let c2 = theory::chord_in_key(&key, d2);
+        self.q.prompt = "Which cadence did you hear?".into();
+        self.q.blocks = vec![audio::pcs_to_midi(&c1.pcs), audio::pcs_to_midi(&c2.pcs)];
+        self.q.step_secs = 0.95;
+        let pool = str_pool(&cadences.iter().map(|c| c.0).collect::<Vec<_>>());
+        let (options, correct) = four_choices(name, &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!("{name}: {} → {} in {}.", c1.name, c2.name, key.label());
+    }
+
+    fn gen_progressions(&mut self) {
+        let choices = &theory::MAJOR_PROGRESSIONS[..4];
+        let progression = &choices[rand::random_range(0..choices.len())];
+        let key = Key::major(rand::random_range(0..12u8));
+        let blocks: Vec<Vec<u8>> = progression
             .degrees
             .iter()
-            .map(|d| theory::chord_in_key(key, *d))
-            .collect()
+            .map(|d| audio::pcs_to_midi(&theory::chord_in_key(&key, *d).pcs))
+            .collect();
+        self.q.prompt = "Which chord progression did you hear?".into();
+        self.q.blocks = blocks;
+        self.q.step_secs = 0.72;
+        let pool = str_pool(&choices.iter().map(|p| p.name).collect::<Vec<_>>());
+        let (options, correct) = four_choices(progression.name, &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!("{} in {}.", progression.name, key.label());
     }
 
-    fn prompt(&self) -> String {
-        format!(
-            "Play {} in {}.",
-            progressions_for(&self.key)[self.progression_index].name,
-            self.key.label()
-        )
-    }
-
-    fn reset_state(&mut self) {
-        self.detected = 0;
-        self.detected_on = None;
-        self.held.clear();
-        self.solved = false;
-        self.feedback = self.prompt();
-    }
-
-    /// Set a specific key (used by tests and the simulator). Keeps the current
-    /// progression when staying in the same mode; when the mode changes, picks
-    /// a progression with the same scale degrees if one exists, else the first.
-    pub fn set_key(&mut self, key: Key) {
-        let old_degrees = progressions_for(&self.key)[self.progression_index].degrees;
-        let new_index = if key.mode == self.key.mode {
-            self.progression_index
-        } else {
-            theory::progressions_for(key.mode)
-                .iter()
-                .position(|p| p.degrees == old_degrees)
-                .unwrap_or(0)
-        };
-        self.key = key;
-        self.progression_index = new_index;
-        let chords = self.chords_for(&self.key);
-        self.chords = chords;
-        self.reset_state();
-    }
-
-    pub fn new_key(&mut self, cx: &mut Context<Self>) {
-        let key = Key::random_other(&self.key);
-        self.set_key(key);
-        cx.notify();
-    }
-
-    /// Switch between major and minor while keeping the same tonic. Keeps the
-    /// progression if the new mode has one with matching degrees.
-    pub fn set_mode(&mut self, mode: Mode) {
-        if mode == self.key.mode {
-            return;
-        }
-        let old_degrees = progressions_for(&self.key)[self.progression_index].degrees;
-        let new_index = theory::progressions_for(mode)
+    fn gen_scales_modes(&mut self) {
+        let si = rand::random_range(0..SCALES.len());
+        let scale = &SCALES[si];
+        let root = rand::random_range(0..12u8);
+        let root_midi = 60 + root;
+        let blocks: Vec<Vec<u8>> = scale
+            .intervals
             .iter()
-            .position(|p| p.degrees == old_degrees)
-            .unwrap_or(0);
-        self.key.mode = mode;
-        self.progression_index = new_index;
-        let chords = self.chords_for(&self.key);
-        self.chords = chords;
-        self.reset_state();
+            .map(|offset| vec![root_midi + *offset])
+            .collect();
+        self.q.prompt = "Which scale or mode did you hear?".into();
+        self.q.blocks = blocks;
+        self.q.step_secs = 0.26;
+        let pool = str_pool(&SCALES.iter().map(|s| s.name).collect::<Vec<_>>());
+        let (options, correct) = four_choices(scale.name, &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!(
+            "That was {} starting on {}.",
+            scale.name,
+            theory::scale_root_name(root, scale)
+        );
     }
 
-    pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
-        self.set_mode(self.key.mode.other());
-        cx.notify();
+    fn gen_key_signatures(&mut self) {
+        let pc = rand::random_range(0..12u8);
+        let key = Key::major(pc);
+        let sig = signature_text(pc);
+        self.q.prompt = format!("Which major key has {sig}?");
+        let pool: Vec<String> = (0..12u8).map(|p| Key::major(p).name()).collect();
+        let (options, correct) = four_choices(&key.name(), &pool);
+        self.q.options = options;
+        self.q.correct = correct;
+        self.q.explanation = format!("{} major has {sig}.", key.name());
     }
 
-    pub fn select_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.set_mode(mode);
-        cx.notify();
+    fn gen_playback(&mut self) {
+        let si = rand::random_range(0..SCALES.len());
+        let scale = &SCALES[si];
+        let root = rand::random_range(0..12u8);
+        let names = theory::scale_note_names(root, scale);
+        let mut degrees = Vec::new();
+        let mut degree = rand::random_range(0..7usize);
+        for _ in 0..4 {
+            degrees.push(degree);
+            let mut delta = rand::random_range(-2i32..=2);
+            if delta == 0 {
+                delta = if rand::random_range(0..2) == 0 { 1 } else { -1 };
+            }
+            degree = (degree as i32 + delta).rem_euclid(7) as usize;
+        }
+        let root_midi = 60 + root;
+        let target: Vec<u8> = degrees
+            .iter()
+            .map(|d| root_midi + scale.intervals[*d])
+            .collect();
+        self.q.prompt = "Listen, then play back the 4 notes in order.".into();
+        self.q.blocks = target.iter().map(|n| vec![*n]).collect();
+        self.q.step_secs = 0.42;
+        self.q.playback = target;
+        self.q.playback_names = degrees.iter().map(|d| names[*d].clone()).collect();
+        self.q.explanation = format!(
+            "The notes were {} ({}, {}).",
+            self.q.playback_names.join(" · "),
+            theory::scale_root_name(root, scale),
+            scale.name
+        );
     }
 
-    /// Select a progression by index (pure state update, no notify).
-    pub fn set_progression(&mut self, index: usize) {
-        let progressions = progressions_for(&self.key);
-        if index >= progressions.len() || index == self.progression_index {
+    pub fn set_kind(&mut self, kind: QuizKind, cx: &mut Context<Self>) {
+        if kind == self.kind {
             return;
         }
-        self.progression_index = index;
-        let chords = self.chords_for(&self.key);
-        self.chords = chords;
-        self.reset_state();
-    }
-
-    pub fn select_progression(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.set_progression(index);
+        self.kind = kind;
+        self.generate();
+        self.play_current();
         cx.notify();
     }
 
-    /// Apply a MIDI event to the training state (pure, no notify).
-    pub fn handle_event(&mut self, event: MidiEvent) {
-        match event {
-            MidiEvent::NoteOn { note, .. } => {
-                if !self.held.contains(&note) {
-                    self.held.push(note);
-                }
-            }
-            MidiEvent::NoteOff { note } => {
-                self.held.retain(|n| *n != note);
-            }
+    pub fn next_question(&mut self, cx: &mut Context<Self>) {
+        self.generate();
+        self.play_current();
+        cx.notify();
+    }
+
+    pub fn hear_again(&mut self, _cx: &mut Context<Self>) {
+        self.play_current();
+    }
+
+    /// Called when this mode becomes active, to play the current question.
+    pub fn activate(&mut self, _cx: &mut Context<Self>) {
+        self.play_current();
+    }
+
+    pub fn select_option(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.select_option_pure(index) {
+            cx.notify();
         }
-        self.try_detect();
+    }
+
+    pub fn select_option_pure(&mut self, index: usize) -> bool {
+        if self.kind.is_playback() || self.answered || index >= self.q.options.len() {
+            return false;
+        }
+        self.answered = true;
+        self.total_count += 1;
+        self.selected = Some(index);
+        if index == self.q.correct {
+            self.solved = true;
+            self.correct_count += 1;
+            self.feedback = format!("Correct — {}.", self.q.explanation);
+            self.hint = "Press N for the next question.".into();
+        } else {
+            self.solved = false;
+            self.feedback = format!("Not quite — {}.", self.q.explanation);
+            self.hint = "The correct answer is highlighted. Press N to continue.".into();
+        }
+        true
     }
 
     pub fn handle_midi_event(&mut self, event: MidiEvent, cx: &mut Context<Self>) {
-        self.handle_event(event);
-        cx.notify();
+        if !self.kind.is_playback() {
+            return;
+        }
+        if self.handle_event_pure(event) {
+            cx.notify();
+        }
     }
 
-    /// Release all currently held notes (e.g. when a MIDI port disconnects so
-    /// notes don't stay stuck in the held state).
+    pub fn handle_event_pure(&mut self, event: MidiEvent) -> bool {
+        match event {
+            MidiEvent::NoteOn { note, .. } => {
+                if self.held.contains(&note) {
+                    return false;
+                }
+                self.held.push(note);
+                if self.solved || self.q.playback.is_empty() {
+                    return true;
+                }
+                let expected = self.q.playback[self.playback_pos];
+                let played_pc = note % 12;
+                if played_pc == expected % 12 {
+                    let name = self
+                        .q
+                        .playback_names
+                        .get(self.playback_pos)
+                        .cloned()
+                        .unwrap_or_else(|| SHARP_NAMES[played_pc as usize].to_string());
+                    self.playback_pos += 1;
+                    if self.playback_pos >= self.q.playback.len() {
+                        self.solved = true;
+                        self.answered = true;
+                        self.total_count += 1;
+                        self.correct_count += 1;
+                        self.feedback =
+                            format!("Nice! You played back all {} notes.", self.q.playback.len());
+                        self.hint = "Press N for the next question.".into();
+                    } else {
+                        self.feedback = format!("{name} ✓");
+                        self.hint = format!(
+                            "Next: {} of {} — press Hear again to replay.",
+                            self.playback_pos + 1,
+                            self.q.playback.len()
+                        );
+                    }
+                } else {
+                    let expected_name = self
+                        .q
+                        .playback_names
+                        .get(self.playback_pos)
+                        .cloned()
+                        .unwrap_or_else(|| SHARP_NAMES[(expected % 12) as usize].to_string());
+                    let played_name = SHARP_NAMES[played_pc as usize];
+                    self.feedback =
+                        format!("Not quite — expected {expected_name}, played {played_name}.");
+                    self.hint = format!(
+                        "Next: {} of {} — press Hear again to replay.",
+                        self.playback_pos + 1,
+                        self.q.playback.len()
+                    );
+                }
+                true
+            }
+            MidiEvent::NoteOff { note } => {
+                self.held.retain(|n| *n != note);
+                true
+            }
+        }
+    }
+
     pub fn clear_held(&mut self, cx: &mut Context<Self>) {
         self.held.clear();
         cx.notify();
     }
 
-    /// Check whether the held notes spell the next expected chord.
-    fn try_detect(&mut self) {
-        if self.solved {
-            return;
-        }
-        let held_pcs = held_pitch_classes(&self.held);
-        // The notes haven't changed since the last confirmation, so don't
-        // advance again off the same chord.
-        if self.detected_on.as_ref() == Some(&held_pcs) {
-            return;
-        }
-        let Some(expected) = self.chords.get(self.detected) else {
-            return;
-        };
-        if !matches_chord(&self.held, expected) {
-            return;
-        }
-        let roman = expected.roman.clone();
-        let name = expected.name.clone();
-        self.detected_on = Some(held_pcs);
-        self.detected += 1;
-        if self.detected >= self.chords.len() {
-            self.solved = true;
-            self.feedback = format!(
-                "Nice! You played {} in {}.",
-                progressions_for(&self.key)[self.progression_index].name,
-                self.key.label()
-            );
-        } else {
-            self.feedback = format!("{roman} {name} ✓");
-        }
-    }
-
-    // ---- Read-only accessors (used by rendering, tests, and the simulator) ----
+    // ---- Accessors for tests/simulator ----
 
     #[cfg(any(test, feature = "sim"))]
-    pub fn key(&self) -> Key {
-        self.key
+    pub fn kind(&self) -> QuizKind {
+        self.kind
     }
 
     #[cfg(any(test, feature = "sim"))]
-    pub fn progression_index(&self) -> usize {
-        self.progression_index
+    pub fn prompt(&self) -> &str {
+        &self.q.prompt
     }
 
     #[cfg(any(test, feature = "sim"))]
-    pub fn chords(&self) -> &[Chord] {
-        &self.chords
+    pub fn options(&self) -> &[String] {
+        &self.q.options
     }
 
     #[cfg(any(test, feature = "sim"))]
-    pub fn detected(&self) -> usize {
-        self.detected
+    pub fn correct_index(&self) -> usize {
+        self.q.correct
+    }
+
+    #[cfg(any(test, feature = "sim"))]
+    pub fn answered(&self) -> bool {
+        self.answered
     }
 
     #[cfg(any(test, feature = "sim"))]
@@ -252,152 +522,36 @@ impl EarTraining {
     }
 
     #[cfg(any(test, feature = "sim"))]
-    pub fn held(&self) -> &[u8] {
-        &self.held
-    }
-
-    #[cfg(any(test, feature = "sim"))]
     pub fn feedback(&self) -> &str {
         &self.feedback
     }
 
-    /// The chord that must be played next, if any.
-    pub fn expected(&self) -> Option<&Chord> {
-        if self.solved {
-            None
-        } else {
-            self.chords.get(self.detected)
-        }
+    #[cfg(any(test, feature = "sim"))]
+    pub fn playback_target(&self) -> &[u8] {
+        &self.q.playback
     }
 
-    /// Live prompt explaining what's left to play (or celebrating completion).
-    pub fn live_hint(&self) -> String {
-        if self.solved {
-            return "Progression complete — pick a new key or try another progression.".into();
-        }
-        let Some(expected) = self.expected() else {
-            return String::new();
-        };
-        if self.held.is_empty() {
-            return format!(
-                "Next up: {} {} — {}",
-                expected.roman,
-                expected.name,
-                expected.note_names.join(" · ")
-            );
-        }
-
-        let held_pcs = held_pitch_classes(&self.held);
-        let expected_pcs: BTreeSet<u8> = expected.pcs.iter().copied().collect();
-        let missing: Vec<&str> = expected
-            .pcs
-            .iter()
-            .filter(|pc| !held_pcs.contains(pc))
-            .map(|pc| self.key.spell_pc(*pc))
-            .collect();
-        let extra: Vec<&str> = held_pcs
-            .iter()
-            .filter(|pc| !expected_pcs.contains(pc))
-            .map(|pc| self.key.spell_pc(*pc))
-            .collect();
-        let held_names: Vec<&str> = held_pcs.iter().map(|pc| self.key.spell_pc(*pc)).collect();
-
-        match (missing.is_empty(), extra.is_empty()) {
-            (true, true) => format!("{} {} — perfect!", expected.roman, expected.name),
-            (false, true) => format!(
-                "Held {} — add {}",
-                held_names.join(" · "),
-                missing.join(" · ")
-            ),
-            (true, false) => format!(
-                "Held {} — release {}",
-                held_names.join(" · "),
-                extra.join(" · ")
-            ),
-            (false, false) => format!(
-                "Held {} — add {} · release {}",
-                held_names.join(" · "),
-                missing.join(" · "),
-                extra.join(" · ")
-            ),
-        }
+    #[cfg(any(test, feature = "sim"))]
+    pub fn score(&self) -> (usize, usize) {
+        (self.correct_count, self.total_count)
     }
-
-    // ---- Rendering ----
 
     pub fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.chords.len();
-        let detected = self.detected;
-        let solved = self.solved;
-        let key = self.key;
         let entity = cx.entity();
+        let kind = self.kind;
+        let solved = self.solved;
+        let answered = self.answered;
+        let playback = kind.is_playback();
+        let can_hear = kind.has_audio() && !self.q.blocks.is_empty();
 
-        // ---- Header ----
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
-                            .child("Ear Training"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(
-                            "Play each chord in order on your MIDI keyboard — or the keys below.",
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_full()
-                    .bg(rgb(theme::SURFACE_RAISED))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .child(
-                        div()
-                            .w(px(8.0))
-                            .h(px(8.0))
-                            .rounded_full()
-                            .bg(rgb(if solved {
-                                theme::SUCCESS
-                            } else {
-                                theme::ACCENT
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT))
-                            .child(format!("{detected} / {total} chords")),
-                    ),
-            );
+        let header = page_header(
+            "Ear Training",
+            "Listen to the clip and identify it — or play back the pattern you hear.",
+            format!("{} / {} correct", self.correct_count, self.total_count),
+            solved,
+        );
 
-        // ---- Key card ----
-        let new_key_entity = entity.clone();
-        let scale_notes = key.scale_note_names();
-        let key_card = div()
-            .w(px(248.0))
-            .flex_none()
+        let kind_card = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -406,275 +560,47 @@ impl EarTraining {
             .bg(rgb(theme::SURFACE))
             .border_1()
             .border_color(rgb(theme::BORDER))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(section_label("KEY"))
-                    .child(
-                        div()
-                            .id("new-key")
-                            .debug_selector(|| "new-key".to_string())
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(theme::ACCENT_SOFT))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x33426f)))
-                            .active(|s| s.opacity(0.85))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .on_click(move |_, _, cx| {
-                                new_key_entity.update(cx, |ear, cx| ear.new_key(cx));
-                            })
-                            .child("↻ New key"),
-                    ),
-            )
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::TEXT))
-                    .child(key.label()),
-            )
-            .child(div().flex().flex_row().gap_1().children(
-                [Mode::Major, Mode::Minor].into_iter().map(|mode| {
-                    let selected = mode == key.mode;
-                    let mode_entity = entity.clone();
-                    div()
-                        .id(("mode", if mode == Mode::Major { 0usize } else { 1usize }))
-                        .debug_selector(move || format!("mode-{}", mode.label().to_lowercase()))
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(if selected {
-                            theme::ACCENT
-                        } else {
-                            theme::BORDER
-                        }))
-                        .bg(rgb(if selected {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::SURFACE_RAISED
-                        }))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                        .active(|s| s.opacity(0.85))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if selected {
-                            theme::ACCENT_BRIGHT
-                        } else {
-                            theme::TEXT_SECONDARY
-                        }))
-                        .on_click(move |_, _, cx| {
-                            mode_entity.update(cx, |ear, cx| ear.select_mode(mode, cx));
-                        })
-                        .child(mode.label())
-                }),
-            ))
+            .child(section_label("QUIZ TYPE"))
             .child(div().flex().flex_row().flex_wrap().gap_1().children(
-                scale_notes.into_iter().map(|note| {
-                    div()
-                        .px(px(6.0))
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(theme::SURFACE_RAISED))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme::TEXT_SECONDARY))
-                        .child(note)
+                QuizKind::ALL.into_iter().enumerate().map(|(i, k)| {
+                    let entity = entity.clone();
+                    pill(("quiz-kind", i), k.label(), k == kind, move |_, _, cx| {
+                        entity.update(cx, |quiz, cx| quiz.set_kind(k, cx));
+                    })
                 }),
             ));
 
-        // ---- Progression picker ----
-        let progression_index = self.progression_index;
-        let progressions = theory::progressions_for(key.mode);
-        let progression_card = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded_xl()
-            .bg(rgb(theme::SURFACE))
-            .border_1()
-            .border_color(rgb(theme::BORDER))
-            .child(section_label("PROGRESSION"))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(progressions.iter().enumerate().map(|(i, p)| {
-                        let selected = i == progression_index;
-                        let pill_entity = entity.clone();
-                        div()
-                            .id(("progression", i))
-                            .debug_selector(move || format!("progression-{i}"))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(if selected {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER
-                            }))
-                            .bg(rgb(if selected {
-                                theme::ACCENT_SOFT
-                            } else {
-                                theme::SURFACE_RAISED
-                            }))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                            .active(|s| s.opacity(0.85))
-                            .text_size(px(13.0))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(if selected {
-                                theme::TEXT
-                            } else {
-                                theme::TEXT_SECONDARY
-                            }))
-                            .on_click(move |_, _, cx| {
-                                pill_entity.update(cx, |ear, cx| {
-                                    ear.select_progression(i, cx)
-                                });
-                            })
-                            .child(p.name)
-                    })),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Complete each chord in order. Dots on the keyboard mark the tones to play."),
-            );
-
-        // ---- Progression on the stave ----
-        let staff_chords: Vec<StaffChord> = self
-            .chords
-            .iter()
-            .enumerate()
-            .map(|(i, chord)| {
-                let state = if i < self.detected {
-                    NoteState::Done
-                } else if i == self.detected && !self.solved {
-                    NoteState::Current
-                } else {
-                    NoteState::Todo
-                };
-                StaffChord {
-                    roman: chord.roman.clone(),
-                    name: chord.name.clone(),
-                    note_names: chord.note_names.clone(),
-                    pitches: staff::voice_chord(chord),
-                    state,
-                }
-            })
-            .collect();
-
-        // ---- Feedback panel ----
-        let hint = self.live_hint();
-        let feedback_panel = div()
+        let next_entity = entity.clone();
+        let hear_entity = entity.clone();
+        let actions = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_4()
-            .p_4()
-            .rounded_xl()
-            .bg(rgb(if solved {
-                theme::SUCCESS_DIM
-            } else {
-                theme::SURFACE
-            }))
-            .border_1()
-            .border_color(rgb(if solved {
-                theme::SUCCESS_BORDER
-            } else {
-                theme::BORDER
-            }))
-            .child(
-                div()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgb(if solved {
-                        theme::SUCCESS
-                    } else {
-                        theme::ACCENT_SOFT
-                    }))
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(if solved {
-                        0x0b1f13
-                    } else {
-                        theme::ACCENT_BRIGHT
-                    }))
-                    .child(if solved { "✓" } else { "♪" }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if solved {
-                                theme::SUCCESS_BRIGHT
-                            } else {
-                                theme::TEXT
-                            }))
-                            .child(self.feedback.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(hint),
-                    ),
-            );
+            .gap_2()
+            .when(can_hear, |this| {
+                this.child(action_button(
+                    "hear-again",
+                    "♪ Hear again",
+                    false,
+                    move |_, _, cx| {
+                        hear_entity.update(cx, |quiz, cx| quiz.hear_again(cx));
+                    },
+                ))
+            })
+            .child(action_button(
+                "next-question",
+                "↻ Next question",
+                true,
+                move |_, _, cx| {
+                    next_entity.update(cx, |quiz, cx| quiz.next_question(cx));
+                },
+            ));
 
-        // ---- On-screen piano ----
-        let expected_pcs: BTreeSet<u8> = if solved {
-            BTreeSet::new()
-        } else {
-            self.expected()
-                .map(|c| c.pcs.iter().copied().collect())
-                .unwrap_or_default()
-        };
-        let has_expected = self.expected().is_some();
-        let spell_pc = |pc: u8| key.spell_pc(pc).to_string();
-        let piano_card = div()
+        let mut question_card = div()
             .flex()
             .flex_col()
             .gap_3()
-            .p_5()
+            .p_4()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -685,54 +611,106 @@ impl EarTraining {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(section_label("ON-SCREEN KEYBOARD"))
+                    .gap_4()
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Click and hold keys to play · blue dot = chord tone"),
-                    ),
-            )
-            .child(piano::render_piano(
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child(self.q.prompt.clone()),
+                    )
+                    .child(actions),
+            );
+
+        if playback {
+            question_card = question_card.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "Notes played back: {} of {} — listen, then play them on your MIDI keyboard or the piano below.",
+                        self.playback_pos,
+                        self.q.playback.len()
+                    )),
+            );
+        } else {
+            let options = self.q.options.clone();
+            question_card =
+                question_card.child(div().flex().flex_row().flex_wrap().gap_2().children(
+                    options.iter().enumerate().map(|(i, label)| {
+                        let is_correct = answered && i == self.q.correct;
+                        let is_wrong_pick =
+                            answered && self.selected == Some(i) && i != self.q.correct;
+                        let (border, bg, text_color) = if is_correct {
+                            (theme::SUCCESS, theme::SUCCESS_DIM, theme::SUCCESS_BRIGHT)
+                        } else if is_wrong_pick {
+                            (theme::DANGER, theme::DANGER_DIM, theme::DANGER)
+                        } else if answered {
+                            (theme::BORDER, theme::SURFACE_RAISED, theme::TEXT_MUTED)
+                        } else {
+                            (theme::BORDER, theme::SURFACE_RAISED, theme::TEXT)
+                        };
+                        let option_entity = entity.clone();
+                        div()
+                            .id(("quiz-option", i))
+                            .debug_selector(move || format!("quiz-option-{i}"))
+                            .flex_1()
+                            .min_w(px(280.0))
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(border))
+                            .bg(rgb(bg))
+                            .when(!answered, |this| {
+                                this.cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                    .active(|s| s.opacity(0.85))
+                            })
+                            .text_base()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(text_color))
+                            .on_click(move |_, _, cx| {
+                                option_entity.update(cx, |quiz, cx| quiz.select_option(i, cx));
+                            })
+                            .child(label.clone())
+                    }),
+                ));
+        }
+
+        let feedback = feedback_panel(&self.feedback, &self.hint, self.solved);
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .size_full()
+            .p(px(24.0))
+            .child(header)
+            .child(kind_card)
+            .child(question_card)
+            .child(feedback);
+
+        if playback {
+            let empty = BTreeSet::new();
+            let spell_pc = |pc: u8| SHARP_NAMES[(pc % 12) as usize].to_string();
+            root = root.child(piano_card(
                 cx,
                 PianoState {
                     held: &self.held,
-                    expected_pcs: &expected_pcs,
-                    valid_pcs: &expected_pcs,
+                    expected_pcs: &empty,
+                    valid_pcs: &empty,
                     spell_pc: &spell_pc,
-                    mark_wrong: has_expected,
+                    mark_wrong: false,
                 },
                 Self::handle_midi_event,
+                "Play back what you hear · no hints on the keys",
             ));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .size_full()
-            .p(px(32.0))
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_4()
-                    .items_stretch()
-                    .child(key_card)
-                    .child(progression_card),
-            )
-            .child(staff::render_progression_staff(&staff_chords))
-            .child(feedback_panel)
-            .child(piano_card)
+        } else {
+            root = root.child(div().flex_1());
+        }
+        root
     }
-}
-
-fn section_label(text: &'static str) -> impl IntoElement {
-    div()
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme::TEXT_MUTED))
-        .child(text)
 }
 
 impl Render for EarTraining {
@@ -744,252 +722,83 @@ impl Render for EarTraining {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theory::Key;
-
-    fn bb_major() -> Key {
-        Key::major(10)
-    }
-
-    fn c_maj7() -> Chord {
-        theory::chord_in_key(&Key::major(0), 0) // C E G B
-    }
 
     #[test]
-    fn detects_exact_chord_in_any_voicing() {
-        let chord = c_maj7();
-        // Root-position Cmaj7: C4 E4 G4 B4.
-        assert!(matches_chord(&[60, 64, 67, 71], &chord));
-        // Inverted + octave doublings collapse to the same pitch classes.
-        assert!(matches_chord(&[47, 59, 64, 67, 72], &chord));
-    }
-
-    #[test]
-    fn rejects_incomplete_chord() {
-        let chord = c_maj7();
-        // Triad only (missing the 7th) doesn't spell the displayed 7th chord.
-        assert!(!matches_chord(&[60, 64, 67], &chord));
-        assert!(!matches_chord(&[], &chord));
-    }
-
-    #[test]
-    fn rejects_extra_or_wrong_notes() {
-        let chord = c_maj7();
-        // Leftover note from a previous chord / wrong note.
-        assert!(!matches_chord(&[60, 64, 67, 71, 70], &chord)); // extra Bb
-        assert!(!matches_chord(&[60, 62, 64, 67, 71], &chord)); // extra D
-        assert!(!matches_chord(&[60, 64, 67, 70], &chord)); // Bb instead of B
-    }
-
-    #[test]
-    fn plays_through_ii_v_i() {
-        let mut ear = EarTraining::with_key(bb_major());
-        assert_eq!(ear.detected(), 0);
-        assert!(!ear.solved());
-        assert_eq!(ear.chords().len(), 3);
-        assert_eq!(ear.chords()[0].name, "Cm7");
-
-        // ii: C Eb G Bb (one at a time, across octaves).
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 1);
-        assert_eq!(ear.feedback(), "ii Cm7 ✓");
-
-        // Release and play V: F A C Eb.
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOff { note });
-        }
-        for note in [65u8, 69, 72, 75] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 2);
-
-        // Release and play I: Bb D F A.
-        for note in [65u8, 69, 72, 75] {
-            ear.handle_event(MidiEvent::NoteOff { note });
-        }
-        for note in [58u8, 62, 65, 69] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 3);
-        assert!(ear.solved());
-        assert!(ear.feedback().starts_with("Nice!"));
-    }
-
-    #[test]
-    fn legato_advances_when_leftover_note_is_released() {
-        let mut ear = EarTraining::with_key(bb_major());
-        // Start by holding Cm7 (ii).
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 1);
-        // Keep C and Eb held (both belong to F7 too), add F and A.
-        ear.handle_event(MidiEvent::NoteOff { note: 67 }); // release G
-        ear.handle_event(MidiEvent::NoteOff { note: 70 }); // release Bb
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 65,
-            velocity: 90,
-        }); // F
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 69,
-            velocity: 90,
-        }); // A
-            // Still holding G? No, released. Held set is C Eb F A = F7.
-        assert_eq!(ear.detected(), 2);
-    }
-
-    #[test]
-    fn wrong_note_does_not_advance() {
-        let mut ear = EarTraining::with_key(bb_major());
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 1);
-        // Hold the detected chord plus an extra wrong note: must not advance.
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 73,
-            velocity: 90,
-        }); // C#
-        assert_eq!(ear.detected(), 1);
-        assert!(!ear.solved());
-    }
-
-    #[test]
-    fn switching_progression_resets_progress() {
-        let mut ear = EarTraining::with_key(bb_major());
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 1);
-        ear.set_progression(2);
-        assert_eq!(ear.progression_index(), 2);
-        assert_eq!(ear.detected(), 0);
-        assert!(ear.held().is_empty());
-        assert_eq!(ear.chords().len(), 4);
-        // Selecting the same progression is a no-op.
-        ear.set_progression(2);
-        assert_eq!(ear.progression_index(), 2);
-    }
-
-    #[test]
-    fn every_progression_is_valid_in_every_key() {
-        for mode in [Mode::Major, Mode::Minor] {
-            let progressions = theory::progressions_for(mode);
-            for tonic in 0..12u8 {
-                let key = Key { tonic, mode };
-                for (i, progression) in progressions.iter().enumerate() {
-                    let mut ear = EarTraining::with_key(key);
-                    ear.set_progression(i);
-                    assert_eq!(ear.chords().len(), progression.degrees.len());
-                    for chord in ear.chords() {
-                        assert_eq!(chord.pcs.len(), 4);
-                        assert_eq!(chord.note_names.len(), 4);
-                        assert!(!chord.roman.is_empty());
-                    }
+    fn every_quiz_kind_generates_a_valid_question() {
+        for kind in QuizKind::ALL {
+            for _ in 0..20 {
+                let mut quiz = EarTraining::new();
+                quiz.kind = kind;
+                quiz.generate();
+                assert!(!quiz.q.prompt.is_empty());
+                if kind == QuizKind::Playback {
+                    assert!(quiz.q.options.is_empty());
+                    assert_eq!(quiz.q.playback.len(), 4);
+                    assert_eq!(quiz.q.blocks.len(), 4);
+                } else {
+                    assert_eq!(quiz.q.options.len(), 4);
+                    assert!(quiz.q.correct < quiz.q.options.len());
+                    assert!(!quiz.q.options[quiz.q.correct].is_empty());
+                }
+                if kind.has_audio() {
+                    assert!(!quiz.q.blocks.is_empty(), "{:?}", kind);
+                } else {
+                    assert!(quiz.q.blocks.is_empty());
                 }
             }
         }
     }
 
     #[test]
-    fn a_minor_progression_detects_minor_chords() {
-        let mut ear = EarTraining::with_key(Key::minor(9)); // A minor, i – iv – V – i
-        assert_eq!(ear.key().label(), "A minor");
-        let names: Vec<_> = ear.chords().iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Am7", "Dm7", "E7", "Am7"]);
-        let romans: Vec<_> = ear.chords().iter().map(|c| c.roman.as_str()).collect();
-        assert_eq!(romans, ["i", "iv", "V", "i"]);
+    fn choosing_an_option_scores_correctly_and_locks_answers() {
+        let mut quiz = EarTraining::new();
+        let correct = quiz.correct_index();
+        assert!(quiz.select_option_pure(correct));
+        assert!(quiz.solved());
+        assert_eq!(quiz.score(), (1, 1));
+        // Further clicks ignored until next question.
+        assert!(!quiz.select_option_pure(correct));
+        assert_eq!(quiz.score(), (1, 1));
 
-        // Play Am7: A C E G.
-        for note in [57u8, 60, 64, 67] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 1);
-        assert_eq!(ear.feedback(), "i Am7 ✓");
-
-        // Release and check the V7 hint includes the harmonic-minor G#.
-        for note in [57u8, 60, 64, 67] {
-            ear.handle_event(MidiEvent::NoteOff { note });
-        }
-        for note in [50u8, 53, 57, 60] {
-            // D F A C = Dm7 (iv)
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
-        }
-        assert_eq!(ear.detected(), 2);
-        for note in [50u8, 53, 57, 60] {
-            ear.handle_event(MidiEvent::NoteOff { note });
-        }
-        assert_eq!(ear.live_hint(), "Next up: V E7 — E · G# · B · D");
+        quiz.generate();
+        let wrong = (quiz.correct_index() + 1) % quiz.options().len();
+        assert!(quiz.select_option_pure(wrong));
+        assert!(quiz.answered());
+        assert!(!quiz.solved());
+        assert_eq!(quiz.score(), (1, 2));
+        assert!(quiz.feedback().starts_with("Not quite"));
     }
 
     #[test]
-    fn toggling_mode_keeps_tonic_and_matches_progression_degrees() {
-        let mut ear = EarTraining::with_key(bb_major());
-        // ii – V – I (degrees 1,4,0) has a minor counterpart: iiø – V – i.
-        ear.set_mode(Mode::Minor);
-        assert_eq!(ear.key().label(), "Bb minor");
-        assert_eq!(ear.progression_index(), 4);
-        assert_eq!(ear.chords()[0].roman, "iiø");
-        assert_eq!(ear.chords()[0].name, "Cm7b5");
-        assert_eq!(ear.chords()[1].name, "F7");
-        assert_eq!(ear.chords()[2].name, "Bbm7");
-        assert_eq!(ear.detected(), 0);
-
-        ear.set_mode(Mode::Major);
-        assert_eq!(ear.key().label(), "Bb major");
-        assert_eq!(ear.progression_index(), 0);
-        assert_eq!(ear.chords()[0].name, "Cm7");
-
-        // Same mode is a no-op.
-        ear.set_progression(3);
-        ear.set_mode(Mode::Major);
-        assert_eq!(ear.progression_index(), 3);
-    }
-
-    #[test]
-    fn clearing_held_notes_releases_stuck_notes() {
-        let mut ear = EarTraining::with_key(bb_major());
-        assert_eq!(ear.key(), bb_major());
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 60,
+    fn playback_accepts_correct_sequence_and_rejects_wrong_note() {
+        let mut quiz = EarTraining::new();
+        quiz.kind = QuizKind::Playback;
+        quiz.generate();
+        let target = quiz.playback_target().to_vec();
+        assert_eq!(target.len(), 4);
+        // Play wrong pitch class first.
+        let wrong = target[0] + 1;
+        quiz.handle_event_pure(MidiEvent::NoteOn {
+            note: wrong,
             velocity: 90,
         });
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 63,
-            velocity: 90,
-        });
-        assert_eq!(ear.held().len(), 2);
-        ear.held.clear(); // same state mutation as clear_held (context-free)
-        assert!(ear.held().is_empty());
-        assert_eq!(ear.detected(), 0);
-        // Can still play the chord afterwards.
-        for note in [60u8, 63, 67, 70] {
-            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
+        assert_eq!(quiz.playback_pos, 0);
+        quiz.handle_event_pure(MidiEvent::NoteOff { note: wrong });
+        // Play target sequence (any octave).
+        for &note in &target {
+            quiz.handle_event_pure(MidiEvent::NoteOn { note, velocity: 90 });
+            quiz.handle_event_pure(MidiEvent::NoteOff { note });
         }
-        assert_eq!(ear.detected(), 1);
+        assert!(quiz.solved());
+        assert_eq!(quiz.playback_pos, 4);
+        assert_eq!(quiz.score(), (1, 1));
     }
 
     #[test]
-    fn live_hint_guides_missing_and_extra_notes() {
-        let mut ear = EarTraining::with_key(bb_major());
-        assert_eq!(ear.live_hint(), "Next up: ii Cm7 — C · Eb · G · Bb");
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 60,
-            velocity: 90,
-        }); // C
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 63,
-            velocity: 90,
-        }); // Eb
-        assert_eq!(ear.live_hint(), "Held C · Eb — add G · Bb");
-        ear.handle_event(MidiEvent::NoteOn {
-            note: 61,
-            velocity: 90,
-        }); // Db (wrong)
-        assert_eq!(
-            ear.live_hint(),
-            "Held C · Db · Eb — add G · Bb · release Db"
-        );
+    fn key_signature_answers_match_theory() {
+        assert_eq!(signature_text(6), "6 sharps");
+        assert_eq!(signature_text(1), "5 flats");
+        assert_eq!(Key::major(6).name(), "F#");
+        assert_eq!(Key::major(1).name(), "Db");
     }
 }

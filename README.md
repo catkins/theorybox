@@ -2,23 +2,33 @@
 
 A little music theory trainer for macOS, built in Rust on [gpui](https://gpui.rs) (Zed's GPU-accelerated UI framework).
 
-Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback.
+Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback. There's also a **Scales & Modes** module: choose a root and a scale, then play its notes in order from root to octave.
 
-There's also a **Scales & Modes** module: choose a root and a scale, then play its notes in order from root to octave.
+There are now **seven modules** in the sidebar: **Chord Progressions**, **Scales & Modes**, **Chord Builder**, **Intervals**, **Roman Numerals**, **Ear Training**, and **Voice Leading**.
+
+**On the names:** *Chord Progressions* is a guided reading/playing trainer (it shows the staff and checks what you play — true listening practice lives under **Ear Training**, which uses the built-in synth).
 
 ## Features
 
-- **Two modules** — switch between **Ear Training** (chord progressions) and **Scales & Modes** from the sidebar.
-- **Ear training mode** — 16 diatonic progressions (8 major, 8 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats).
+- **Seven modules** — switch from the compact mode list in the sidebar: Chord Progressions, Scales & Modes, Chord Builder, Intervals, Roman Numerals, Ear Training, Voice Leading.
+- **Chord Progressions** — 16 diatonic progressions (8 major, 8 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats). Key tonic is chosen from a **circle of fifths** in the key card (Major/Minor toggle beside it).
+- **Shared circle of fifths** — the same reusable widget (`src/circle.rs`) picks the tonic in Chord Progressions (compact style beside the mode toggle) and Scales & Modes (large style): 12 nodes in fifths order with both spellings on accidental nodes, click any node to select, centre shows the correctly spelled current key/root.
   - Major: `ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`, `I–ii–IV–V`, `I–vi–ii–V`, `iii–vi–ii–V`.
   - Minor: `i–iv–V–i`, `i–VI–III–VII`, `i–VII–VI–VII`, `i–iv–VII–III`, `iiø–V–i`, `i–VI–iv–V`, `i–III–VII–iv`, `VI–VII–i`. Minor uses the natural minor scale with a harmonic-minor `V7` (and half-diminished `iiø7`).
-- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Roots are picked from an interactive **circle of fifths** (click any of the 12 nodes, or use **↻ New root** / `N` for a random root). Play each degree in order from root to octave; the scale staff ticks off notes as you go (green done, blue current, grey upcoming), the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature using proper diatonic letters (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`, and extreme keys show double accidentals where theory requires them).
+- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Roots are picked from the shared **circle of fifths** (or **↻ New root** / `N` for a random root). Play each degree in order from root to octave; the scale staff ticks off notes as you go (green done, blue current, grey upcoming), the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature using proper diatonic letters (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`, and extreme keys show double accidentals where theory requires them).
+- **Chord Builder** — build any of 9 chord qualities (major/minor/diminished/augmented triads; major 7, minor 7, dominant 7, half-diminished 7, diminished 7) from a random root, with optional inversions. Detection checks exact pitch classes *and* the requested bass note; the stave shows the spelling (including double accidentals), and **Hear chord** plays it.
+- **Intervals** — play a named interval above or below a random root (all 12 intervals from minor 2nd to perfect octave). Detection checks both notes and that the lower note is the right bass for the direction. The stave shows the root; **Hear interval** plays root then interval.
+- **Roman Numerals** — random major or minor key plus a diatonic Roman numeral (`i`, `iiø`, `V7`, `VI`, …). Build the four-tone chord; the reference stave is revealed on success (with **Hear chord** available).
+- **True Ear Training** — synthesized audio clips with 8 quiz types: **Intervals**, **Chord Quality**, **Inversions**, **Cadences**, **Progressions**, **Scales & Modes**, **Key Signatures** (visual clue), and **Playback** (listen to a 4-note pattern and reproduce it on MIDI/on-screen piano). Multiple-choice questions give four options, immediate scoring and explanations; **Hear again** replays.
+- **Voice Leading** — connect 3- or 4-chord progressions (`ii–V–I`, `vi–ii–V–I`, `I–vi–ii–V`) so every voice moves at most **2 semitones** between chords. Chord tones are validated, voice matching is optimised over all pairings, and jumps/extra voices are explained.
+- **Scale degree finder** — inside Scales & Modes, a drill toggle asks for a random degree of the current scale/mode (“Find degree 5 of F# Major”) with no target dot on the keyboard; wrong notes identify which degree you actually played.
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
+- **Built-in audio** — `src/audio.rs` synthesizes 16-bit WAV tones (additive sine partials with envelopes) and plays them through macOS `afplay`; no audio crates. Sound is silenced in unit tests/simulator builds (the simulator still asserts quiz/audio-question state).
 - **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
 - **Engraved staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notation glyphs (clef, noteheads, accidentals) come from **Bravura**, the reference SMuFL engraving font (bundled under the SIL OFL), placed on the standard SMuFL em/staff-space grid with collision-avoiding accidental columns. Done/current/upcoming notes are color-coded on the stave.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
-- **Keyboard shortcuts** — `1`–`8` pick a progression in Ear Training, `M` toggles Major/Minor on the same tonic, `N` picks a new key; in Scales & Modes `1`–`9` pick a scale and `N` picks a new root. `⌘Q` quits.
+- **Keyboard shortcuts** — `1`–`8` pick a progression in Chord Progressions, `M` toggles Major/Minor on the same tonic, `N` picks a new key; in Scales & Modes `1`–`9` pick a scale and `N` picks a new root. `N` advances the exercise in every other module too (new chord/interval/numeral/question/exercise). `A`–`;` play notes wherever MIDI input is used. `⌘Q` quits.
 - **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
 
 ## Requirements
@@ -50,11 +60,13 @@ The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's fon
 
 | Action | How |
 | --- | --- |
-| Switch module | Click **Ear Training** or **Scales & Modes** in the sidebar |
-| Pick a new key / root | Click **↻ New key** / **↻ New root** or press `N` |
-| Toggle Major / Minor (ear training) | Click **Major**/**Minor** in the key card, or press `M` |
+| Switch module | Click any of the 7 modes in the sidebar |
+| Pick a key / root | Click a node on the **circle of fifths**, or press **↻ New key** / **↻ New root** / `N` for a random one |
+| Toggle Major / Minor | Click **Major**/**Minor** beside the circle in Chord Progressions, or press `M` |
 | Pick a progression | Click a progression pill or press `1`–`8` |
-| Pick a scale / mode | Click a scale pill or press `1`–`9` |
+| Pick a scale / mode | Click a scale pill or press `1`–`9`; use **Scale run** / **Degree finder** to switch drills |
+| Hear a clip | Click **♪ Hear chord** / **♪ Hear interval** / **♪ Hear again** in the relevant module (Ear Training plays automatically when you open or advance it) |
+| Next exercise | Click the module's **↻ New …** button or press `N` |
 | Play notes (MIDI) | Connect a MIDI keyboard, click its port in the sidebar, then play |
 | Play notes (mouse) | Click and hold keys on the on-screen piano |
 | Play notes (computer keyboard) | `A W S E D F T G Y H U J K O L P ;` → C4–E5 |
@@ -64,18 +76,18 @@ The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's fon
 ## Testing & simulation
 
 ```sh
-cargo test                              # 41 unit tests: theory, MIDI parsing, ear-training, scales, staff voicing
+cargo test                              # 63 unit tests: theory, MIDI parsing, staff, circle, scales, chords, interval/chord builder, Roman numerals, voice leading, ear-training quizzes, WAV synth
 scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
 
 The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real `TheoryBox` view inside gpui's `VisualTestAppContext` with offscreen Metal rendering and a deterministic scheduler. It drives a complete session with real events:
 
-- synthetic MIDI note-on/note-off events through the ear-training model,
+- synthetic MIDI note-on/note-off events through the chord-progression trainer, **Chord Builder** (inversions + bass validation), **Intervals**, **Roman Numerals**, **Voice Leading** (smooth and rejected motion), and Ear Training **Playback**,
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
 - computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, and Scales shortcuts `1`, `N`),
-- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, major/minor toggle, minor progression spelling/detection, wrong-note hints, scale note ordering, wrong scale note feedback, scale completion, staff voicing ranges/ascending order),
-- real rendered PNG screenshots (`sim-out/01-start.png` … `15-scales-complete.png`, including `10-minor-mode.png`, `11-minor-chord.png`, `13-scales-start.png`).
+- interactions across all seven modules: scale-degree finder, chord builder target playback, intervals, Roman numeral solve + stave reveal, Ear Training choice scoring + playback sequence, voice-leading completion; plus circle-of-fifths key/root selection, mode switching, and all the earlier chord/scale assertions,
+- real rendered PNG screenshots (`sim-out/01-start.png` … `22-voice-leading.png`, covering every module: `16-scale-degree.png`, `17-chord-builder.png`, `18-intervals.png`, `19-roman-numerals.png`, `20-ear-training.png`, `21-ear-playback.png`, `22-voice-leading.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
 
@@ -85,7 +97,8 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | --- | --- |
 | `src/main.rs` | Window setup, global quit action, `--sim` entry point |
 | `src/app.rs` | Root view: mode navigation, sidebar (MIDI ports, USB hardware), keyboard routing, background MIDI/USB tasks |
-| `src/ear_training.rs` | Ear-training state machine, chord matching/live hints, key/progression controls |
+| `src/chords.rs` | Chord-progression trainer state machine, chord matching/live hints, key/progression controls |
+| `src/circle.rs` | Shared interactive circle-of-fifths widget (large and compact styles) |
 | `src/scales.rs` | Scales & Modes state machine, scale picker/root controls, step cards |
 | `src/piano.rs` | Shared interactive two-octave on-screen piano |
 | `src/staff.rs` | Treble-staff notation: pitch placement, chord/scale voicing, accidentals, ledger lines, stems |
@@ -97,11 +110,13 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | `assets/` | App icon PNG + `.icns`; `assets/fonts/` holds upstream `Bravura.otf`, its OFL license, and the renamed `TheoryBoxNotation.otf` derivative loaded by the app |
 | `scripts/` | `simulate.sh`, `bundle.sh`, `make_icon.sh`/`make_icon.swift`, `make_notation_font.sh`/`prepare_notation_font.py` |
 
-Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the ear-training entity.
+Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the active mode's trainer entity.
 
 ## Known limitations
 
-- Progressions (8 major + 8 minor) and scales (9) are fixed built-in libraries; no custom progression editor yet.
+- Chord Progressions remains a guided *reading/playing* trainer (staff and note names visible); the **Ear Training** module is the aural counterpart, using synthesized tones rather than a sampled piano.
+- Audio output is macOS-only (`afplay`) and is deliberately silent in tests and the offscreen simulator.
+- Progressions (8 major + 8 minor), scales (9), chord qualities (9) and quiz pools are fixed built-in libraries; no custom progression editor yet.
 - Scale detection matches pitch classes in order (any octave) rather than enforcing a specific register.
 - Minor uses natural-minor scale notes with harmonic-minor `V7`. Staff/chord/scale spelling is properly diatonic and may show double accidentals in extreme keys (e.g. `F##` in G# harmonic minor); the on-screen piano labels use a single-accidental lookup table.
 - The on-screen piano is silent — it's a visual/input fallback; pair with a MIDI keyboard or external synth for sound.
