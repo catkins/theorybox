@@ -34,7 +34,7 @@ In `run()` in `src/sim.rs`:
 sim.update_chords(|chords, cx| chords.select_progression(2, cx)); // UI handler path
 sim.update_scales(|s, cx| s.set_drill(ScaleDrill::Degree, cx));
 sim.send_midi(MidiEvent::NoteOn { note: 60, velocity: 100 });
-sim.cx.simulate_keystrokes(sim.window, "3");             // keyboard shortcut ("m" toggles mode)
+sim.cx.simulate_keystrokes(sim.window, "3");             // keyboard shortcut ("m" toggles mode, "r" hears, "i" inverts)
 sim.screenshot("11-my-new-state")?;
 sim.check(sim.ear_read(|ear| ear.detected() == 1), "detected first chord")?;
 ```

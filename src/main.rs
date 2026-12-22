@@ -22,7 +22,7 @@ mod voice_leading;
 mod sim;
 
 use gpui::{
-    actions, prelude::*, px, size, App, Bounds, KeyBinding, TitlebarOptions, WindowBounds,
+    actions, point, prelude::*, px, size, App, Bounds, KeyBinding, TitlebarOptions, WindowBounds,
     WindowOptions,
 };
 
@@ -49,8 +49,10 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("TheoryBox".into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.0), px(17.0))),
                 }),
+                app_owns_titlebar_drag: true,
                 window_min_size: Some(size(px(1200.), px(860.))),
                 ..Default::default()
             },

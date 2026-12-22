@@ -412,6 +412,7 @@ impl VoiceLeading {
             .child(action_button(
                 "new-exercise",
                 "↻ New key",
+                "N",
                 true,
                 move |_, _, cx| {
                     next_entity.update(cx, |vl, cx| vl.new_exercise(cx));

@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::circle;
+use crate::exercise::shortcut_badge;
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffChord};
@@ -464,7 +465,8 @@ impl ChordTrainer {
                             .on_click(move |_, _, cx| {
                                 new_key_entity.update(cx, |ear, cx| ear.new_key(cx));
                             })
-                            .child("↻ New key"),
+                            .child("↻ New key")
+                            .child(shortcut_badge("N", true)),
                     ),
             )
             .child(

@@ -675,6 +675,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "playing the requested scale degree solves the degree drill",
     )?;
     sim.screenshot("16-scale-degree")?;
+    let degree_before = sim.scales_read(|s| s.target_degree());
+    sim.cx.simulate_keystrokes(sim.window, "n");
+    sim.check(
+        sim.scales_read(|s| s.target_degree() != degree_before && !s.solved()),
+        "pressing 'n' in degree finder picks a new degree",
+    )?;
     sim.update_scales(|s, cx| s.set_drill(ScaleDrill::FullScale, cx));
 
     // ---- 12. Chord Builder ----
@@ -698,6 +704,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
     for note in target {
         sim.send_builder_midi(MidiEvent::NoteOff { note });
     }
+    let inv_before = sim.builder_read(|b| b.target_midi());
+    sim.cx.simulate_keystrokes(sim.window, "i");
+    sim.check(
+        sim.builder_read(|b| b.target_midi() != inv_before),
+        "pressing 'i' toggles Chord Builder inversions",
+    )?;
 
     // ---- 13. Intervals ----
     sim.root.update(&mut sim.cx, |app, cx| {
@@ -718,6 +730,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "playing C and E solves a Major 3rd above C",
     )?;
     sim.screenshot("18-intervals")?;
+    let plays_before = crate::audio::test_play_requests();
+    sim.cx.simulate_keystrokes(sim.window, "r");
+    sim.check(
+        crate::audio::test_play_requests() == plays_before + 1,
+        "pressing 'r' in Intervals triggers Hear interval",
+    )?;
 
     // ---- 14. Roman Numerals ----
     sim.root.update(&mut sim.cx, |app, cx| {
@@ -754,10 +772,11 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.screenshot("20-ear-training")?;
     let correct = sim.ear_read(|q| q.correct_index());
     let wrong = (correct + 1) % 4;
-    sim.update_ear(|q, cx| q.select_option(wrong, cx));
+    sim.cx
+        .simulate_keystrokes(sim.window, &format!("{}", wrong + 1));
     sim.check(
         sim.ear_read(|q| q.answered() && !q.solved() && q.score() == (0, 1)),
-        "wrong quiz answer is scored and revealed",
+        "wrong quiz answer via number key is scored and revealed",
     )?;
     sim.update_ear(|q, cx| q.set_kind(QuizKind::Playback, cx));
     let playback = sim.ear_read(|q| q.playback_target().to_vec());

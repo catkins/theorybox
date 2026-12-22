@@ -227,6 +227,11 @@ impl ChordBuilder {
         cx.notify();
     }
 
+    pub fn hear_chord(&self) {
+        let notes = voiced_midi(self.root, self.quality().intervals, self.inversion);
+        audio::play_chord(&notes);
+    }
+
     pub fn toggle_inversions(&mut self, cx: &mut Context<Self>) {
         self.inversions_enabled = !self.inversions_enabled;
         if !self.inversions_enabled {
@@ -459,6 +464,7 @@ impl ChordBuilder {
                     .child(action_button(
                         "hear-chord",
                         "♪ Hear chord",
+                        "R",
                         false,
                         move |_, _, _| {
                             audio::play_chord(&audio_notes);
@@ -471,6 +477,7 @@ impl ChordBuilder {
                         } else {
                             "Inversions: Off"
                         },
+                        "I",
                         inv_enabled,
                         move |_, _, cx| {
                             toggle_entity.update(cx, |builder, cx| builder.toggle_inversions(cx));
@@ -479,6 +486,7 @@ impl ChordBuilder {
                     .child(action_button(
                         "new-chord",
                         "↻ New chord",
+                        "N",
                         true,
                         move |_, _, cx| {
                             next_entity.update(cx, |builder, cx| builder.new_chord(cx));

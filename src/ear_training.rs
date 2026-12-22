@@ -183,11 +183,11 @@ impl EarTraining {
             }
             QuizKind::Playback => {
                 self.feedback = "Listen carefully to the melodic pattern.".into();
-                self.hint = "Press Hear again to replay, then play the notes in order.".into();
+                self.hint = "Press R to hear it again, then play the notes in order.".into();
             }
             _ => {
                 self.feedback = "Listen, then choose the best answer.".into();
-                self.hint = "Press Hear again to replay the clip.".into();
+                self.hint = "Press R to hear the clip again.".into();
             }
         }
     }
@@ -454,7 +454,7 @@ impl EarTraining {
                     } else {
                         self.feedback = format!("{name} ✓");
                         self.hint = format!(
-                            "Next: {} of {} — press Hear again to replay.",
+                            "Next: {} of {} — press R to hear it again.",
                             self.playback_pos + 1,
                             self.q.playback.len()
                         );
@@ -470,7 +470,7 @@ impl EarTraining {
                     self.feedback =
                         format!("Not quite — expected {expected_name}, played {played_name}.");
                     self.hint = format!(
-                        "Next: {} of {} — press Hear again to replay.",
+                        "Next: {} of {} — press R to hear it again.",
                         self.playback_pos + 1,
                         self.q.playback.len()
                     );
@@ -581,6 +581,7 @@ impl EarTraining {
                 this.child(action_button(
                     "hear-again",
                     "♪ Hear again",
+                    "R",
                     false,
                     move |_, _, cx| {
                         hear_entity.update(cx, |quiz, cx| quiz.hear_again(cx));
@@ -590,6 +591,7 @@ impl EarTraining {
             .child(action_button(
                 "next-question",
                 "↻ Next question",
+                "N",
                 true,
                 move |_, _, cx| {
                     next_entity.update(cx, |quiz, cx| quiz.next_question(cx));
@@ -673,7 +675,26 @@ impl EarTraining {
                             .on_click(move |_, _, cx| {
                                 option_entity.update(cx, |quiz, cx| quiz.select_option(i, cx));
                             })
-                            .child(label.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .px(px(4.0))
+                                            .py(px(1.0))
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(rgb(theme::BORDER_STRONG))
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(format!("{}", i + 1)),
+                                    )
+                                    .child(label.clone()),
+                            )
                     }),
                 ));
         }

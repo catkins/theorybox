@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent,
-    Render, Window,
+    MouseButton, Render, Window,
 };
 
 use crate::chord_builder::ChordBuilder;
@@ -422,7 +422,45 @@ impl TheoryBox {
                         self.scales
                             .update(cx, |view, cx| view.select_scale(index, cx));
                     }
+                    Mode::EarTraining => {
+                        self.ear_training
+                            .update(cx, |view, cx| view.select_option(index, cx));
+                    }
+                    Mode::VoiceLeading => {
+                        self.voice_leading
+                            .update(cx, |view, cx| view.select_progression(index, cx));
+                    }
                     _ => {}
+                }
+            }
+            "r" => match self.mode {
+                Mode::ChordBuilder => {
+                    self.chord_builder.update(cx, |v, cx| {
+                        v.hear_chord();
+                        cx.notify();
+                    });
+                }
+                Mode::Intervals => {
+                    self.intervals.update(cx, |v, cx| {
+                        v.hear_interval();
+                        cx.notify();
+                    });
+                }
+                Mode::RomanNumerals => {
+                    self.roman.update(cx, |v, cx| {
+                        v.hear_chord();
+                        cx.notify();
+                    });
+                }
+                Mode::EarTraining => {
+                    self.ear_training.update(cx, |v, cx| v.hear_again(cx));
+                }
+                _ => {}
+            },
+            "i" => {
+                if self.mode == Mode::ChordBuilder {
+                    self.chord_builder
+                        .update(cx, |v, cx| v.toggle_inversions(cx));
                 }
             }
             "n" => match self.mode {
@@ -430,7 +468,7 @@ impl TheoryBox {
                     self.chord_trainer.update(cx, |v, cx| v.new_key(cx));
                 }
                 Mode::Scales => {
-                    self.scales.update(cx, |v, cx| v.new_root(cx));
+                    self.scales.update(cx, |v, cx| v.next_action(cx));
                 }
                 Mode::ChordBuilder => {
                     self.chord_builder.update(cx, |v, cx| v.new_chord(cx));
@@ -628,49 +666,6 @@ impl TheoryBox {
             .bg(rgb(theme::SIDEBAR_BG))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
-            // Brand
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(38.0))
-                            .h(px(38.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_lg()
-                            .bg(rgb(theme::ACCENT_SOFT))
-                            .border_1()
-                            .border_color(rgb(theme::ACCENT))
-                            .text_lg()
-                            .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child("♪"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child("TheoryBox"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child("Music theory, hands on"),
-                            ),
-                    ),
-            )
             // Mode
             .child(
                 div()
@@ -934,24 +929,98 @@ impl TheoryBox {
                                     "Play all four notes of each chord together. Keys: 1–8 progression · M major/minor · N new key · A–K notes."
                                 }
                                 Mode::Scales => {
-                                    "Play each scale note in order, root to root. Keys: 1–9 scale · N new root · A–K notes."
+                                    "Play each scale note in order, root to root. Keys: 1–9 scale · N new root / next degree · A–K notes."
                                 }
                                 Mode::ChordBuilder => {
-                                    "Build the named chord with the right bass for its inversion. N new chord · A–K notes · Hear chord to listen."
+                                    "Build the named chord with the right bass for its inversion. N new chord · I inversions · R hear chord · A–K notes."
                                 }
                                 Mode::Intervals => {
-                                    "Play the root plus the interval above or below it. N new interval · A–K notes · Hear interval to listen."
+                                    "Play the root plus the interval above or below it. N new interval · R hear interval · A–K notes."
                                 }
                                 Mode::RomanNumerals => {
-                                    "Play the four chord tones for the Roman numeral in the shown key. N new numeral · A–K notes."
+                                    "Play the four chord tones for the Roman numeral in the shown key. N new numeral · R hear chord · A–K notes."
                                 }
                                 Mode::EarTraining => {
-                                    "Listen, pick the answer or play back the notes. N next question · A–K answer playback."
+                                    "Listen, pick the answer or play back the notes. N next question · R hear again · 1–4 answer · A–K playback."
                                 }
                                 Mode::VoiceLeading => {
-                                    "Connect the chords in order; keep every voice within 2 semitones. N new exercise · A–K notes."
+                                    "Connect the chords in order; keep every voice within 2 semitones. N new exercise · 1–3 progression · A–K notes."
                                 }
                             }),
+                    ),
+            )
+    }
+    fn render_titlebar(&self) -> impl IntoElement {
+        div()
+            .id("titlebar")
+            .debug_selector(|| "titlebar".to_string())
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(px(46.0))
+            .bg(rgb(theme::BG))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .w(px(300.0))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(88.0))
+                    .pr_4()
+                    .bg(rgb(theme::SIDEBAR_BG))
+                    .border_r_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(theme::ACCENT_SOFT))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT))
+                            .text_sm()
+                            .text_color(rgb(theme::ACCENT_BRIGHT))
+                            .child("♪"),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child("TheoryBox"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px_6()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Music theory, hands on"),
                     ),
             )
     }
@@ -978,26 +1047,35 @@ impl Render for TheoryBox {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .bg(rgb(theme::BG))
-            .child(self.render_sidebar(cx))
+            .child(self.render_titlebar())
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .child(match self.mode {
-                        Mode::ChordTrainer => self.chord_trainer.clone().into_any_element(),
-                        Mode::Scales => self.scales.clone().into_any_element(),
-                        Mode::ChordBuilder => self.chord_builder.clone().into_any_element(),
-                        Mode::Intervals => self.intervals.clone().into_any_element(),
-                        Mode::RomanNumerals => self.roman.clone().into_any_element(),
-                        Mode::EarTraining => self.ear_training.clone().into_any_element(),
-                        Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
-                    }),
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .child(match self.mode {
+                                Mode::ChordTrainer => self.chord_trainer.clone().into_any_element(),
+                                Mode::Scales => self.scales.clone().into_any_element(),
+                                Mode::ChordBuilder => self.chord_builder.clone().into_any_element(),
+                                Mode::Intervals => self.intervals.clone().into_any_element(),
+                                Mode::RomanNumerals => self.roman.clone().into_any_element(),
+                                Mode::EarTraining => self.ear_training.clone().into_any_element(),
+                                Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
+                            }),
+                    ),
             )
     }
 }

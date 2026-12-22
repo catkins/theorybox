@@ -75,6 +75,15 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "sim")]
+static PLAY_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Simulator hook: number of clip playback requests made so far.
+#[cfg(feature = "sim")]
+pub fn test_play_requests() -> u64 {
+    PLAY_REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(not(any(test, feature = "sim")))]
 static CURRENT: Mutex<Option<(Child, PathBuf)>> = Mutex::new(None);
 #[cfg(not(any(test, feature = "sim")))]
@@ -141,6 +150,8 @@ pub fn play_note(note: u8) {
 
 /// Play sequential blocks through `afplay`, interrupting any previous sound.
 pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
+    #[cfg(feature = "sim")]
+    PLAY_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(any(test, feature = "sim"))]
     {
         let _ = (blocks, step_secs);

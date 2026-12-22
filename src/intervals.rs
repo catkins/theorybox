@@ -145,6 +145,21 @@ impl IntervalTrainer {
         cx.notify();
     }
 
+    fn audio_blocks(&self) -> Vec<Vec<u8>> {
+        let root_midi = 60 + self.root;
+        let semis = self.interval().1;
+        let target_midi = if self.up {
+            root_midi + semis
+        } else {
+            root_midi - semis
+        };
+        vec![vec![root_midi], vec![target_midi]]
+    }
+
+    pub fn hear_interval(&self) {
+        audio::play(&self.audio_blocks(), 0.55);
+    }
+
     pub fn handle_event(&mut self, event: MidiEvent) {
         match event {
             MidiEvent::NoteOn { note, .. } => {
@@ -266,14 +281,7 @@ impl IntervalTrainer {
         let entity = cx.entity();
         let solved = self.solved;
         let root_name = self.root_name();
-        let semis = self.interval().1;
-        let root_midi = 60 + self.root;
-        let target_midi = if self.up {
-            root_midi + semis
-        } else {
-            root_midi - semis
-        };
-        let audio_blocks = vec![vec![root_midi], vec![target_midi]];
+        let audio_blocks = self.audio_blocks();
         let interval_name = self.interval().0;
         let direction = self.direction();
 
@@ -334,6 +342,7 @@ impl IntervalTrainer {
                     .child(action_button(
                         "hear-interval",
                         "♪ Hear interval",
+                        "R",
                         false,
                         move |_, _, _| {
                             audio::play(&audio_blocks, 0.55);
@@ -342,6 +351,7 @@ impl IntervalTrainer {
                     .child(action_button(
                         "new-interval",
                         "↻ New interval",
+                        "N",
                         true,
                         move |_, _, cx| {
                             next_entity.update(cx, |trainer, cx| trainer.new_interval(cx));

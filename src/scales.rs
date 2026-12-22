@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::circle;
-use crate::exercise::{action_button, pill};
+use crate::exercise::{action_button, pill, shortcut_badge};
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffScaleNote};
@@ -172,6 +172,15 @@ impl ScalesTraining {
         cx.notify();
     }
 
+    /// Primary `N` action: next degree in Degree finder, new root otherwise.
+    pub fn next_action(&mut self, cx: &mut Context<Self>) {
+        if self.drill == ScaleDrill::Degree {
+            self.next_degree(cx);
+        } else {
+            self.new_root(cx);
+        }
+    }
+
     /// Select a scale by index (pure state update, no notify).
     pub fn set_scale(&mut self, index: usize) {
         if index >= SCALES.len() || index == self.scale_index {
@@ -308,7 +317,8 @@ impl ScalesTraining {
     pub fn live_hint(&self) -> String {
         if self.drill == ScaleDrill::Degree {
             if self.solved {
-                return "Correct! Press Next degree for another, or N for a new root.".into();
+                return "Correct! Press N for another degree, or click New root for a different root."
+                    .into();
             }
             return format!(
                 "Find degree {} of {} — count up from the root; no target dot on the keys.",
@@ -464,7 +474,8 @@ impl ScalesTraining {
                             .on_click(move |_, _, cx| {
                                 new_root_entity.update(cx, |scales, cx| scales.new_root(cx));
                             })
-                            .child("↻ New root"),
+                            .child("↻ New root")
+                            .child(shortcut_badge("N", true)),
                     ),
             )
             .child(div().flex().justify_center().w_full().child(circle_widget));
@@ -523,6 +534,7 @@ impl ScalesTraining {
                                 this.child(action_button(
                                     "next-degree",
                                     "↻ Next degree",
+                                    "N",
                                     true,
                                     move |_, _, cx| {
                                         entity.update(cx, |scales, cx| scales.next_degree(cx));

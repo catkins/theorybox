@@ -225,10 +225,33 @@ where
         .child(label.into())
 }
 
+/// Small keyboard hint shown inside action buttons.
+pub fn shortcut_badge(key: &'static str, primary: bool) -> impl IntoElement {
+    div()
+        .px(px(4.0))
+        .py(px(1.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(if primary {
+            theme::ACCENT
+        } else {
+            theme::BORDER_STRONG
+        }))
+        .text_size(px(9.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(if primary {
+            theme::ACCENT_BRIGHT
+        } else {
+            theme::TEXT_MUTED
+        }))
+        .child(key)
+}
+
 /// Primary / secondary action button.
 pub fn action_button<F>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    shortcut: &'static str,
     primary: bool,
     on_click: F,
 ) -> impl IntoElement
@@ -273,4 +296,5 @@ where
         }))
         .on_click(on_click)
         .child(label.into())
+        .child(shortcut_badge(shortcut, primary))
 }

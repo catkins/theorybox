@@ -73,6 +73,11 @@ impl RomanTrainer {
         self.feedback = self.prompt();
     }
 
+    pub fn hear_chord(&self) {
+        let chord = self.chord();
+        audio::play_chord(&audio::pcs_to_midi(&chord.pcs));
+    }
+
     pub fn new_question(&mut self, cx: &mut Context<Self>) {
         let old_tonic = self.key.tonic;
         let mut tonic = rand::random_range(0..12);
@@ -265,6 +270,7 @@ impl RomanTrainer {
                     .child(action_button(
                         "hear-roman",
                         "♪ Hear chord",
+                        "R",
                         false,
                         move |_, _, _| {
                             audio::play_chord(&audio_notes);
@@ -273,6 +279,7 @@ impl RomanTrainer {
                     .child(action_button(
                         "new-roman",
                         "↻ New numeral",
+                        "N",
                         true,
                         move |_, _, cx| {
                             next_entity.update(cx, |trainer, cx| trainer.new_question(cx));
