@@ -587,7 +587,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .p_3()
+        .p_4()
         .rounded_xl()
         .bg(rgb(theme::SURFACE))
         .border_1()

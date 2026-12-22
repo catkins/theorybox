@@ -431,7 +431,7 @@ impl ScalesTraining {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .p_4()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
