@@ -662,10 +662,65 @@ impl TheoryBox {
             .flex()
             .flex_col()
             .gap_4()
-            .p_4()
+            .px_4()
+            .pb_4()
+            .pt(px(6.0))
             .bg(rgb(theme::SIDEBAR_BG))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
+            // Brand row doubles as the draggable window handle; the traffic
+            // lights sit to its left in the sidebar padding.
+            .child(
+                div()
+                    .id("sidebar-brand")
+                    .debug_selector(|| "sidebar-brand".to_string())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(72.0))
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .bg(rgb(theme::ACCENT_SOFT))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT))
+                            .text_sm()
+                            .text_color(rgb(theme::ACCENT_BRIGHT))
+                            .child("♪"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("TheoryBox"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Music theory, hands on"),
+                            ),
+                    ),
+            )
             // Mode
             .child(
                 div()
@@ -950,80 +1005,6 @@ impl TheoryBox {
                     ),
             )
     }
-    fn render_titlebar(&self) -> impl IntoElement {
-        div()
-            .id("titlebar")
-            .debug_selector(|| "titlebar".to_string())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(px(46.0))
-            .bg(rgb(theme::BG))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER))
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(
-                div()
-                    .w(px(300.0))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .pl(px(88.0))
-                    .pr_4()
-                    .bg(rgb(theme::SIDEBAR_BG))
-                    .border_r_1()
-                    .border_color(rgb(theme::BORDER))
-                    .child(
-                        div()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(theme::ACCENT_SOFT))
-                            .border_1()
-                            .border_color(rgb(theme::ACCENT))
-                            .text_sm()
-                            .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child("♪"),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
-                            .child("TheoryBox"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .px_6()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Music theory, hands on"),
-                    ),
-            )
-    }
 }
 
 fn section_label(text: &'static str) -> impl IntoElement {
@@ -1047,35 +1028,26 @@ impl Render for TheoryBox {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .bg(rgb(theme::BG))
-            .child(self.render_titlebar())
+            .child(self.render_sidebar(cx))
             .child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .child(self.render_sidebar(cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .child(match self.mode {
-                                Mode::ChordTrainer => self.chord_trainer.clone().into_any_element(),
-                                Mode::Scales => self.scales.clone().into_any_element(),
-                                Mode::ChordBuilder => self.chord_builder.clone().into_any_element(),
-                                Mode::Intervals => self.intervals.clone().into_any_element(),
-                                Mode::RomanNumerals => self.roman.clone().into_any_element(),
-                                Mode::EarTraining => self.ear_training.clone().into_any_element(),
-                                Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
-                            }),
-                    ),
+                    .min_w(px(0.0))
+                    .h_full()
+                    .child(match self.mode {
+                        Mode::ChordTrainer => self.chord_trainer.clone().into_any_element(),
+                        Mode::Scales => self.scales.clone().into_any_element(),
+                        Mode::ChordBuilder => self.chord_builder.clone().into_any_element(),
+                        Mode::Intervals => self.intervals.clone().into_any_element(),
+                        Mode::RomanNumerals => self.roman.clone().into_any_element(),
+                        Mode::EarTraining => self.ear_training.clone().into_any_element(),
+                        Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
+                    }),
             )
     }
 }
