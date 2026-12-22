@@ -6,9 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton, Window};
+use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::midi::MidiEvent;
+use crate::piano::{self, PianoState};
 use crate::theme;
 use crate::theory::{self, Chord, Key, Mode};
 
@@ -29,10 +30,6 @@ fn held_pitch_classes(held: &[u8]) -> BTreeSet<u8> {
 fn matches_chord(held: &[u8], chord: &Chord) -> bool {
     let expected: BTreeSet<u8> = chord.pcs.iter().copied().collect();
     held_pitch_classes(held) == expected
-}
-
-fn is_black_key(pc: u8) -> bool {
-    matches!(pc % 12, 1 | 3 | 6 | 8 | 10)
 }
 
 pub struct EarTraining {
@@ -457,232 +454,6 @@ impl EarTraining {
             .into_any()
     }
 
-    fn render_piano(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let expected_pcs: BTreeSet<u8> = if self.solved {
-            BTreeSet::new()
-        } else {
-            self.expected()
-                .map(|c| c.pcs.iter().copied().collect())
-                .unwrap_or_default()
-        };
-        let held_pcs = held_pitch_classes(&self.held);
-        let has_expected = self.expected().is_some();
-        let key = self.key;
-
-        let white_notes: Vec<u8> = (60..=83u8).filter(|n| !is_black_key(n % 12)).collect();
-        let white_width = 1.0 / white_notes.len() as f32;
-        let black_width = white_width * 0.62;
-
-        let mut black_positions: Vec<(u8, f32)> = Vec::new();
-        let mut whites_before = 0usize;
-        for note in 60..=83u8 {
-            if is_black_key(note % 12) {
-                let left = whites_before as f32 * white_width - black_width / 2.0;
-                black_positions.push((note, left));
-            } else {
-                whites_before += 1;
-            }
-        }
-
-        let white_keys = white_notes.iter().map(|&note| {
-            let pc = note % 12;
-            let held = held_pcs.contains(&pc);
-            let expected = expected_pcs.contains(&pc);
-            let wrong = held && !expected && has_expected;
-
-            let bg = if held {
-                if wrong {
-                    theme::PIANO_HELD_WRONG
-                } else {
-                    theme::PIANO_HELD
-                }
-            } else {
-                theme::PIANO_WHITE
-            };
-            let hover_bg = if held { bg } else { theme::PIANO_WHITE_HOVER };
-            let label_color = if held {
-                if wrong {
-                    0x241a02
-                } else {
-                    theme::PIANO_HELD_TEXT
-                }
-            } else if expected {
-                0x3d54b8
-            } else {
-                theme::PIANO_LABEL
-            };
-            let dot_color = if expected {
-                if held {
-                    theme::PIANO_HELD_TEXT
-                } else {
-                    theme::ACCENT
-                }
-            } else {
-                bg
-            };
-
-            let note_name = key.spell_pc(pc);
-            let label = if pc == 0 {
-                format!("{note_name}{}", note / 12 - 1)
-            } else {
-                note_name.to_string()
-            };
-
-            let down_entity = cx.entity();
-            let up_entity = cx.entity();
-            let out_entity = cx.entity();
-
-            div()
-                .id(("piano-white", note as usize))
-                .debug_selector(move || format!("piano-{note}"))
-                .flex()
-                .flex_1()
-                .flex_col()
-                .items_center()
-                .justify_end()
-                .gap_1()
-                .h_full()
-                .pb_2()
-                .bg(rgb(bg))
-                .border_r_1()
-                .border_color(rgb(theme::PIANO_WHITE_BORDER))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover_bg)))
-                .active(|s| s.opacity(0.92))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    down_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(
-                            MidiEvent::NoteOn {
-                                note,
-                                velocity: 100,
-                            },
-                            cx,
-                        );
-                    });
-                })
-                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    up_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
-                    });
-                })
-                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                    out_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
-                    });
-                })
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(rgb(dot_color)),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(label_color))
-                        .child(label),
-                )
-        });
-
-        let black_keys = black_positions.into_iter().map(|(note, left)| {
-            let pc = note % 12;
-            let held = held_pcs.contains(&pc);
-            let expected = expected_pcs.contains(&pc);
-            let wrong = held && !expected && has_expected;
-
-            let bg = if held {
-                if wrong {
-                    theme::PIANO_HELD_WRONG
-                } else {
-                    theme::PIANO_HELD
-                }
-            } else {
-                theme::PIANO_BLACK
-            };
-            let hover_bg = if held { bg } else { theme::PIANO_BLACK_HOVER };
-            let label_color = if held {
-                if wrong {
-                    0x241a02
-                } else {
-                    theme::PIANO_HELD_TEXT
-                }
-            } else if expected {
-                theme::ACCENT_BRIGHT
-            } else {
-                theme::PIANO_BLACK_LABEL
-            };
-
-            let down_entity = cx.entity();
-            let up_entity = cx.entity();
-            let out_entity = cx.entity();
-
-            div()
-                .id(("piano-black", note as usize))
-                .debug_selector(move || format!("piano-{note}"))
-                .absolute()
-                .top(px(0.0))
-                .left(relative(left))
-                .w(relative(black_width))
-                .h(relative(0.62))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_end()
-                .pb_2()
-                .rounded_b_md()
-                .border_1()
-                .border_color(rgb(theme::PIANO_BLACK_BORDER))
-                .bg(rgb(bg))
-                .occlude()
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover_bg)))
-                .active(|s| s.opacity(0.92))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    down_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(
-                            MidiEvent::NoteOn {
-                                note,
-                                velocity: 100,
-                            },
-                            cx,
-                        );
-                    });
-                })
-                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    up_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
-                    });
-                })
-                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                    out_entity.update(cx, |ear, cx| {
-                        ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
-                    });
-                })
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(label_color))
-                        .child(key.spell_pc(pc)),
-                )
-        });
-
-        div()
-            .relative()
-            .w_full()
-            .h(px(156.0))
-            .flex()
-            .flex_row()
-            .rounded_lg()
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(theme::BORDER_STRONG))
-            .children(white_keys)
-            .children(black_keys)
-    }
-
     pub fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let total = self.chords.len();
         let detected = self.detected;
@@ -1016,6 +787,15 @@ impl EarTraining {
             );
 
         // ---- On-screen piano ----
+        let expected_pcs: BTreeSet<u8> = if solved {
+            BTreeSet::new()
+        } else {
+            self.expected()
+                .map(|c| c.pcs.iter().copied().collect())
+                .unwrap_or_default()
+        };
+        let has_expected = self.expected().is_some();
+        let spell_pc = |pc: u8| key.spell_pc(pc);
         let piano_card = div()
             .flex()
             .flex_col()
@@ -1039,7 +819,17 @@ impl EarTraining {
                             .child("Click and hold keys to play · blue dot = chord tone"),
                     ),
             )
-            .child(self.render_piano(cx));
+            .child(piano::render_piano(
+                cx,
+                PianoState {
+                    held: &self.held,
+                    expected_pcs: &expected_pcs,
+                    valid_pcs: &expected_pcs,
+                    spell_pc: &spell_pc,
+                    mark_wrong: has_expected,
+                },
+                Self::handle_midi_event,
+            ));
 
         div()
             .flex()

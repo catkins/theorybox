@@ -15,12 +15,13 @@ scripts/simulate.sh        # full E2E offscreen run → screenshots in sim-out/
 cargo run --features sim -- --sim <out_dir>
 ```
 
-The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `10-minor-mode.png`, `11-minor-chord.png`, `12-midi-connected.png`). Inspect those images with the read/image tool to check visual changes.
+The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `12-midi-connected.png`, `13-scales-start.png`, `14-scales-progress.png`, `15-scales-complete.png`). Inspect those images with the read/image tool to check visual changes.
 
 ## How the simulator works (src/sim.rs)
 
 - `Sim` owns the `VisualTestAppContext`, window handle, root `TheoryBox` entity and `EarTraining` entity.
 - `update_ear` / `send_midi` / `play_chord` / `release_chord` drive the same state handlers used by real MIDI events.
+- `update_scales` / `send_scales_midi` / `scales_read` do the same for the Scales & Modes module; switch modules with `root.update(&mut cx, |app, cx| app.set_mode(AppMode::Scales, cx))`.
 - `find_quad_center(color, min_w, min_h)` inspects `window.painted_quads()` and returns the center of the leftmost matching solid-color quad. It is used to turn the painted piano keys into real mouse click targets; `mouse_down` / `mouse_up` then send real pointer events through gpui hit-testing.
 - `screenshot(name)` calls `VisualTestAppContext::capture_screenshot` and writes PNG to the output directory.
 - `check(condition, description)` records an assertion and returns an error on failure; all checks use `?` so the run exits non-zero on failure.

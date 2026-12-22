@@ -2,7 +2,10 @@
 
 mod app;
 mod ear_training;
+mod icon;
 mod midi;
+mod piano;
+mod scales;
 mod theme;
 mod theory;
 
@@ -29,6 +32,7 @@ fn main() {
     }
 
     gpui_platform::application().run(|cx: &mut App| {
+        icon::set_dock_icon();
         let bounds = Bounds::centered(None, size(px(1200.), px(860.)), cx);
         cx.open_window(
             WindowOptions {

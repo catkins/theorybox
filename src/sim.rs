@@ -17,9 +17,10 @@ use gpui::{
     Keystroke, Modifiers, MouseButton, Pixels, Point, VisualTestAppContext,
 };
 
-use crate::app::TheoryBox;
+use crate::app::{Mode as AppMode, TheoryBox};
 use crate::ear_training::EarTraining;
 use crate::midi::{MidiEvent, MidiPortInfo};
+use crate::scales::ScalesTraining;
 use crate::theme;
 use crate::theory::{self, Key};
 
@@ -41,6 +42,7 @@ struct Sim {
     window: AnyWindowHandle,
     root: Entity<TheoryBox>,
     ear: Entity<EarTraining>,
+    scales: Entity<ScalesTraining>,
     out_dir: PathBuf,
     checks: usize,
 }
@@ -55,6 +57,7 @@ impl Sim {
         })?;
         let root = window.root(&mut cx)?;
         let ear = cx.update(|app| root.read(app).ear_training());
+        let scales = cx.update(|app| root.read(app).scales());
         let handle: AnyWindowHandle = window.into();
         cx.run_until_parked();
         Ok(Self {
@@ -62,6 +65,7 @@ impl Sim {
             window: handle,
             root,
             ear,
+            scales,
             out_dir: out_dir.to_path_buf(),
             checks: 0,
         })
@@ -115,6 +119,26 @@ impl Sim {
     fn ear_read<R>(&self, f: impl FnOnce(&EarTraining) -> R) -> R {
         let ear = self.ear.clone();
         self.cx.read(|app| f(ear.read(app)))
+    }
+
+    fn update_scales(
+        &mut self,
+        f: impl FnOnce(&mut ScalesTraining, &mut gpui::Context<ScalesTraining>),
+    ) {
+        self.scales.update(&mut self.cx, |scales, cx| {
+            f(scales, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn send_scales_midi(&mut self, event: MidiEvent) {
+        self.update_scales(|scales, cx| scales.handle_midi_event(event, cx));
+    }
+
+    fn scales_read<R>(&self, f: impl FnOnce(&ScalesTraining) -> R) -> R {
+        let scales = self.scales.clone();
+        self.cx.read(|app| f(scales.read(app)))
     }
 
     fn screenshot(&mut self, name: &str) -> Result<()> {
@@ -408,6 +432,85 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "sidebar shows connected MIDI ports",
     )?;
     sim.screenshot("12-midi-connected")?;
+
+    // ---- 10. Scales & Modes module ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::Scales, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_scales(|scales, _| {
+        scales.set_root(2); // D
+        scales.set_scale(2); // Dorian
+    });
+    sim.check(
+        sim.scales_read(|s| {
+            s.root() == 2
+                && s.scale_index() == 2
+                && s.step() == 0
+                && s.feedback() == "Play D Dorian from D to D."
+                && s.live_hint() == "Next: D — 1 of 8"
+        }),
+        "switching to Scales & Modes shows D Dorian from root to octave",
+    )?;
+    sim.screenshot("13-scales-start")?;
+
+    // Wrong note first: E is rejected with helpful feedback.
+    sim.send_scales_midi(MidiEvent::NoteOn {
+        note: 64,
+        velocity: 100,
+    });
+    sim.send_scales_midi(MidiEvent::NoteOff { note: 64 });
+    sim.check(
+        sim.scales_read(|s| s.step() == 0 && s.feedback() == "Not quite — expected D, played E."),
+        "wrong scale note is rejected and explained",
+    )?;
+
+    // Play D E F G (first four steps).
+    for note in [62u8, 64, 65, 67] {
+        sim.send_scales_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+        sim.send_scales_midi(MidiEvent::NoteOff { note });
+    }
+    sim.check(
+        sim.scales_read(|s| {
+            s.step() == 4 && s.held().is_empty() && s.live_hint() == "Next: A — 5 of 8"
+        }),
+        "playing D E F G advances to step 5",
+    )?;
+    sim.screenshot("14-scales-progress")?;
+
+    // Finish A B C D.
+    for note in [69u8, 71, 72, 74] {
+        sim.send_scales_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+        sim.send_scales_midi(MidiEvent::NoteOff { note });
+    }
+    sim.check(
+        sim.scales_read(|s| {
+            s.solved() && s.step() == 8 && s.feedback() == "Nice! You played D Dorian."
+        }),
+        "completing the scale solves Scales & Modes",
+    )?;
+    sim.screenshot("15-scales-complete")?;
+
+    // Keyboard shortcuts route to the active module.
+    sim.cx.simulate_keystrokes(sim.window, "1");
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.scales_read(|s| s.scale_index() == 0 && s.step() == 0 && !s.solved()),
+        "pressing '1' in Scales mode selects Major and resets progress",
+    )?;
+    let root_before = sim.scales_read(|s| s.root());
+    sim.cx.simulate_keystrokes(sim.window, "n");
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.scales_read(|s| s.root() != root_before && s.step() == 0),
+        "pressing 'n' in Scales mode picks a new root",
+    )?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

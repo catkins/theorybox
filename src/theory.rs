@@ -275,6 +275,114 @@ pub fn progressions_for(mode: Mode) -> &'static [Progression] {
     }
 }
 
+/// A named scale or mode, expressed as semitone intervals from the root.
+/// `parent_offset` is where the parent major key's tonic sits relative to the
+/// root, which determines whether the scale is spelled with flats or sharps
+/// (e.g. C Dorian belongs to the Bb major key signature).
+#[derive(Debug, Clone, Copy)]
+pub struct Scale {
+    pub name: &'static str,
+    pub intervals: [u8; 7],
+    parent_offset: u8,
+}
+
+impl Scale {
+    /// Whole/half/ augmented-step pattern, e.g. `"W–W–H–W–W–W–H"`.
+    pub fn pattern(&self) -> String {
+        let mut parts = Vec::with_capacity(7);
+        for i in 0..7 {
+            let next = if i < 6 {
+                self.intervals[i + 1]
+            } else {
+                self.intervals[0] + 12
+            };
+            let delta = next - self.intervals[i];
+            parts.push(match delta {
+                1 => "H",
+                2 => "W",
+                3 => "A",
+                _ => "?",
+            });
+        }
+        parts.join("–")
+    }
+}
+
+pub const SCALES: &[Scale] = &[
+    Scale {
+        name: "Major",
+        intervals: [0, 2, 4, 5, 7, 9, 11],
+        parent_offset: 0,
+    },
+    Scale {
+        name: "Natural Minor",
+        intervals: [0, 2, 3, 5, 7, 8, 10],
+        parent_offset: 3,
+    },
+    Scale {
+        name: "Dorian",
+        intervals: [0, 2, 3, 5, 7, 9, 10],
+        parent_offset: 10,
+    },
+    Scale {
+        name: "Phrygian",
+        intervals: [0, 1, 3, 5, 7, 8, 10],
+        parent_offset: 8,
+    },
+    Scale {
+        name: "Lydian",
+        intervals: [0, 2, 4, 6, 7, 9, 11],
+        parent_offset: 7,
+    },
+    Scale {
+        name: "Mixolydian",
+        intervals: [0, 2, 4, 5, 7, 9, 10],
+        parent_offset: 5,
+    },
+    Scale {
+        name: "Locrian",
+        intervals: [0, 1, 3, 5, 6, 8, 10],
+        parent_offset: 1,
+    },
+    Scale {
+        name: "Harmonic Minor",
+        intervals: [0, 2, 3, 5, 7, 8, 11],
+        parent_offset: 3,
+    },
+    Scale {
+        name: "Melodic Minor",
+        intervals: [0, 2, 3, 5, 7, 9, 11],
+        parent_offset: 3,
+    },
+];
+
+/// Pitch classes of a scale for a given root.
+pub fn scale_pcs(root: u8, scale: &Scale) -> [u8; 7] {
+    scale.intervals.map(|i| (root % 12 + i) % 12)
+}
+
+fn scale_spelling_key(root: u8, scale: &Scale) -> u8 {
+    (root % 12 + scale.parent_offset) % 12
+}
+
+/// Spell a pitch class using the scale's parent major key signature.
+pub fn spell_scale_pc(root: u8, scale: &Scale, pc: u8) -> &'static str {
+    spelling_for(scale_spelling_key(root, scale))[(pc % 12) as usize]
+}
+
+/// Spelled root name for a scale (e.g. `"Db"` rather than `"C#"`).
+pub fn scale_root_name(root: u8, scale: &Scale) -> String {
+    spell_scale_pc(root, scale, root).to_string()
+}
+
+/// Spelled note names for the seven degrees of a scale.
+pub fn scale_note_names(root: u8, scale: &Scale) -> Vec<&'static str> {
+    scale_pcs(root, scale)
+        .iter()
+        .map(|pc| spell_scale_pc(root, scale, *pc))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +487,85 @@ mod tests {
             assert_ne!(key.tonic, 9);
             assert_eq!(key.mode, Mode::Minor);
         }
+    }
+
+    #[test]
+    fn scale_spellings_follow_parent_major_key_signature() {
+        let dorian = &SCALES[2];
+        // C Dorian has two flats (from Bb major).
+        assert_eq!(
+            scale_note_names(0, dorian),
+            ["C", "D", "Eb", "F", "G", "A", "Bb"]
+        );
+        // D Dorian is the C major scale starting on D (no accidentals).
+        assert_eq!(
+            scale_note_names(2, dorian),
+            ["D", "E", "F", "G", "A", "B", "C"]
+        );
+        assert_eq!(scale_root_name(2, dorian), "D");
+
+        // A harmonic minor needs the raised leading tone G#.
+        let harmonic_minor = &SCALES[7];
+        assert_eq!(
+            scale_note_names(9, harmonic_minor),
+            ["A", "B", "C", "D", "E", "F", "G#"]
+        );
+        // C harmonic minor has Eb/Ab from its key signature plus B natural.
+        assert_eq!(
+            scale_note_names(0, harmonic_minor),
+            ["C", "D", "Eb", "F", "G", "Ab", "B"]
+        );
+
+        let lydian = &SCALES[4];
+        assert_eq!(
+            scale_note_names(5, lydian),
+            ["F", "G", "A", "B", "C", "D", "E"]
+        );
+        let locrian = &SCALES[6];
+        assert_eq!(
+            scale_note_names(11, locrian),
+            ["B", "C", "D", "E", "F", "G", "A"]
+        );
+        assert_eq!(
+            scale_note_names(10, &SCALES[0]),
+            ["Bb", "C", "D", "Eb", "F", "G", "A"]
+        );
+        assert_eq!(scale_root_name(1, &SCALES[0]), "Db");
+    }
+
+    #[test]
+    fn scales_are_well_formed() {
+        assert_eq!(SCALES.len(), 9);
+        let names: Vec<_> = SCALES.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Major",
+                "Natural Minor",
+                "Dorian",
+                "Phrygian",
+                "Lydian",
+                "Mixolydian",
+                "Locrian",
+                "Harmonic Minor",
+                "Melodic Minor",
+            ]
+        );
+        for scale in SCALES {
+            assert_eq!(scale.intervals[0], 0);
+            assert!(scale.intervals.windows(2).all(|w| w[0] < w[1]));
+            assert!(*scale.intervals.last().unwrap() < 12);
+            assert_eq!(scale.pattern().split('–').count(), 7);
+            for root in 0..12u8 {
+                let pcs = scale_pcs(root, scale);
+                assert_eq!(pcs[0], root % 12);
+                let unique: std::collections::BTreeSet<_> = pcs.iter().collect();
+                assert_eq!(unique.len(), 7);
+            }
+        }
+        assert_eq!(SCALES[0].pattern(), "W–W–H–W–W–W–H");
+        assert_eq!(SCALES[1].pattern(), "W–H–W–W–H–W–W");
+        assert_eq!(SCALES[7].pattern(), "W–H–W–W–H–A–H");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::ear_training::EarTraining;
 use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevice};
+use crate::scales::ScalesTraining;
 use crate::theme;
 
 /// Computer-keyboard piano mapping: classic `A W S E D F T G Y H U J K` layout,
@@ -34,14 +35,16 @@ const KEYBOARD_NOTES: &[(&str, u8)] = &[
     (";", 76), // E5
 ];
 
-/// App modes. More will be added later.
+/// App modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     EarTraining,
+    Scales,
 }
 
 pub struct TheoryBox {
     ear_training: Entity<EarTraining>,
+    scales: Entity<ScalesTraining>,
     mode: Mode,
     focus_handle: FocusHandle,
 
@@ -85,6 +88,7 @@ impl TheoryBox {
         };
         let midi_ports = scanner.as_ref().map(|s| s.ports()).unwrap_or_default();
         let ear_training = cx.new(|_| EarTraining::new());
+        let scales = cx.new(|_| ScalesTraining::new());
         let focus_handle = cx.focus_handle();
 
         if hardware {
@@ -95,6 +99,7 @@ impl TheoryBox {
 
         Self {
             ear_training,
+            scales,
             mode: Mode::EarTraining,
             focus_handle,
             usb_devices: Vec::new(),
@@ -192,9 +197,15 @@ impl TheoryBox {
                     Err(_) => break,
                 };
             for event in events {
-                let _ = this.update(cx, |this, cx| {
-                    this.ear_training
-                        .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
+                let _ = this.update(cx, |this, cx| match this.mode {
+                    Mode::EarTraining => {
+                        this.ear_training
+                            .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
+                    }
+                    Mode::Scales => {
+                        this.scales
+                            .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
+                    }
                 });
             }
         })
@@ -215,7 +226,7 @@ impl TheoryBox {
                 self.listener = None;
                 self.listening_port = None;
                 self.midi_error = Some("MIDI input disconnected".into());
-                self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
+                self.clear_all_held(cx);
             }
         }
     }
@@ -244,7 +255,7 @@ impl TheoryBox {
                 self.listener = Some(listener);
                 self.listening_port = Some(port_id.to_string());
                 self.midi_error = None;
-                self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
+                self.clear_all_held(cx);
             }
             Err(e) => {
                 self.midi_error = Some(format!("Couldn't open MIDI port: {e}"));
@@ -257,13 +268,33 @@ impl TheoryBox {
         self.listener = None;
         self.listening_port = None;
         self.midi_error = None;
+        self.clear_all_held(cx);
+        cx.notify();
+    }
+
+    fn clear_all_held(&mut self, cx: &mut Context<Self>) {
         self.ear_training.update(cx, |ear, cx| ear.clear_held(cx));
+        self.scales.update(cx, |scales, cx| scales.clear_held(cx));
+    }
+
+    /// Switch the active training mode.
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.clear_all_held(cx);
+        self.mode = mode;
         cx.notify();
     }
 
     #[cfg(feature = "sim")]
     pub fn ear_training(&self) -> Entity<EarTraining> {
         self.ear_training.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn scales(&self) -> Entity<ScalesTraining> {
+        self.scales.clone()
     }
 
     // ---- Simulator hooks (only compiled with the `sim` feature) ----
@@ -298,28 +329,48 @@ impl TheoryBox {
         }
         let key = event.keystroke.key.to_lowercase();
         match key.as_str() {
-            "1" | "2" | "3" | "4" | "5" => {
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
                 let index = key.parse::<usize>().unwrap_or(1) - 1;
-                self.ear_training
-                    .update(cx, |ear, cx| ear.select_progression(index, cx));
+                match self.mode {
+                    Mode::EarTraining => {
+                        self.ear_training
+                            .update(cx, |ear, cx| ear.select_progression(index, cx));
+                    }
+                    Mode::Scales => {
+                        self.scales
+                            .update(cx, |scales, cx| scales.select_scale(index, cx));
+                    }
+                }
             }
-            "n" => {
-                self.ear_training.update(cx, |ear, cx| ear.new_key(cx));
-            }
+            "n" => match self.mode {
+                Mode::EarTraining => {
+                    self.ear_training.update(cx, |ear, cx| ear.new_key(cx));
+                }
+                Mode::Scales => {
+                    self.scales.update(cx, |scales, cx| scales.new_root(cx));
+                }
+            },
             "m" => {
-                self.ear_training.update(cx, |ear, cx| ear.toggle_mode(cx));
+                if self.mode == Mode::EarTraining {
+                    self.ear_training.update(cx, |ear, cx| ear.toggle_mode(cx));
+                }
             }
             _ => {
                 if let Some(note) = Self::note_for_key(&key) {
-                    self.ear_training.update(cx, |ear, cx| {
-                        ear.handle_midi_event(
-                            MidiEvent::NoteOn {
-                                note,
-                                velocity: 100,
-                            },
-                            cx,
-                        );
-                    });
+                    let event = MidiEvent::NoteOn {
+                        note,
+                        velocity: 100,
+                    };
+                    match self.mode {
+                        Mode::EarTraining => {
+                            self.ear_training
+                                .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
+                        }
+                        Mode::Scales => {
+                            self.scales
+                                .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
+                        }
+                    }
                 }
             }
         }
@@ -330,9 +381,17 @@ impl TheoryBox {
         // otherwise a modifier press could strand a held note.
         let key = event.keystroke.key.to_lowercase();
         if let Some(note) = Self::note_for_key(&key) {
-            self.ear_training.update(cx, |ear, cx| {
-                ear.handle_midi_event(MidiEvent::NoteOff { note }, cx);
-            });
+            let event = MidiEvent::NoteOff { note };
+            match self.mode {
+                Mode::EarTraining => {
+                    self.ear_training
+                        .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
+                }
+                Mode::Scales => {
+                    self.scales
+                        .update(cx, |scales, cx| scales.handle_midi_event(event, cx));
+                }
+            }
         }
     }
 
@@ -533,50 +592,97 @@ impl TheoryBox {
                     .flex_col()
                     .gap_2()
                     .child(section_label("MODE"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .rounded_lg()
-                            .bg(rgb(theme::SURFACE_RAISED))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER))
-                            .child(
-                                div()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .bg(rgb(theme::ACCENT_SOFT))
-                                    .text_base()
-                                    .text_color(rgb(theme::ACCENT_BRIGHT))
-                                    .child("♫"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme::TEXT))
-                                            .child(self.mode_label()),
+                    .children(
+                        [
+                            (Mode::EarTraining, "♫", "Ear Training", "Chord progressions"),
+                            (Mode::Scales, "♩", "Scales & Modes", "Scales & intervals"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (mode, icon, title, subtitle))| {
+                            let selected = self.mode == mode;
+                            let entity = cx.entity();
+                            div()
+                                .id(("mode-nav", i))
+                                .debug_selector(move || {
+                                    format!(
+                                        "mode-{}",
+                                        if mode == Mode::EarTraining {
+                                            "ear"
+                                        } else {
+                                            "scales"
+                                        }
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(theme::TEXT_MUTED))
-                                            .child("Chord progressions"),
-                                    ),
-                            ),
+                                })
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(if selected {
+                                    theme::ACCENT_DIM
+                                } else {
+                                    theme::SURFACE_RAISED
+                                }))
+                                .border_1()
+                                .border_color(rgb(if selected {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BORDER
+                                }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                .active(|s| s.opacity(0.9))
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |this, cx| this.set_mode(mode, cx));
+                                })
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .bg(rgb(if selected {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::SURFACE_HOVER
+                                        }))
+                                        .text_base()
+                                        .text_color(rgb(if selected {
+                                            theme::ACCENT_BRIGHT
+                                        } else {
+                                            theme::TEXT_SECONDARY
+                                        }))
+                                        .child(icon),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(if selected {
+                                                    theme::TEXT
+                                                } else {
+                                                    theme::TEXT_SECONDARY
+                                                }))
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .child(subtitle),
+                                        ),
+                                )
+                        }),
                     ),
             )
             // MIDI input
@@ -750,15 +856,16 @@ impl TheoryBox {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Play all four notes of each chord together. Keys: 1–5 progression · M minor/major · N new key · A–K notes."),
+                            .child(match self.mode {
+                                Mode::EarTraining => {
+                                    "Play all four notes of each chord together. Keys: 1–8 progression · M major/minor · N new key · A–K notes."
+                                }
+                                Mode::Scales => {
+                                    "Play each scale note in order, root to root. Keys: 1–9 scale · N new root · A–K notes."
+                                }
+                            }),
                     ),
             )
-    }
-
-    fn mode_label(&self) -> &'static str {
-        match self.mode {
-            Mode::EarTraining => "Ear Training",
-        }
     }
 }
 
@@ -794,7 +901,10 @@ impl Render for TheoryBox {
                     .flex_1()
                     .min_w(px(0.0))
                     .h_full()
-                    .child(self.ear_training.clone()),
+                    .child(match self.mode {
+                        Mode::EarTraining => self.ear_training.clone().into_any_element(),
+                        Mode::Scales => self.scales.clone().into_any_element(),
+                    }),
             )
     }
 }

@@ -4,16 +4,20 @@ A little music theory trainer for macOS, built in Rust on [gpui](https://gpui.rs
 
 Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback.
 
+There's also a **Scales & Modes** module: choose a root and a scale, then play its notes in order from root to octave.
+
 ## Features
 
+- **Two modules** — switch between **Ear Training** (chord progressions) and **Scales & Modes** from the sidebar.
 - **Ear training mode** — 16 diatonic progressions (8 major, 8 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats).
   - Major: `ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`, `I–ii–IV–V`, `I–vi–ii–V`, `iii–vi–ii–V`.
   - Minor: `i–iv–V–i`, `i–VI–III–VII`, `i–VII–VI–VII`, `i–iv–VII–III`, `iiø–V–i`, `i–VI–iv–V`, `i–III–VII–iv`, `VI–VII–i`. Minor uses the natural minor scale with a harmonic-minor `V7` (and half-diminished `iiø7`).
+- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Play each degree in order from root to octave; each degree card ticks off as you go, the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`).
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
 - **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
-- **Keyboard shortcuts** — `1`–`5` pick a progression, `M` toggles Major/Minor on the same tonic, `N` picks a new key, `⌘Q` quits.
+- **Keyboard shortcuts** — `1`–`8` pick a progression in Ear Training, `M` toggles Major/Minor on the same tonic, `N` picks a new key; in Scales & Modes `1`–`9` pick a scale and `N` picks a new root. `⌘Q` quits.
 - **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
 
 ## Requirements
@@ -31,15 +35,23 @@ cargo run           # debug build
 cargo run --release # optimized build
 ```
 
-The window opens at 1200×860 (minimum size) and centers on the primary display.
+The window opens at 1200×860 (minimum size) and centers on the primary display. The Dock icon is embedded (`assets/icon.png`). For a proper `.app` bundle with `AppIcon.icns`:
+
+```sh
+scripts/bundle.sh       # builds dist/TheoryBox.app (release build + Info.plist + icon)
+```
+
+The icon is generated from code in `scripts/make_icon.swift`; regenerate assets with `scripts/make_icon.sh` (writes `assets/icon.png` and `assets/AppIcon.icns`).
 
 ## Controls
 
 | Action | How |
 | --- | --- |
-| Pick a new key | Click **↻ New key** or press `N` |
-| Toggle Major / Minor | Click **Major**/**Minor** in the key card, or press `M` |
-| Pick a progression | Click a progression pill or press `1`–`5` (only 1–5 of the 8; click for the rest) |
+| Switch module | Click **Ear Training** or **Scales & Modes** in the sidebar |
+| Pick a new key / root | Click **↻ New key** / **↻ New root** or press `N` |
+| Toggle Major / Minor (ear training) | Click **Major**/**Minor** in the key card, or press `M` |
+| Pick a progression | Click a progression pill or press `1`–`8` |
+| Pick a scale / mode | Click a scale pill or press `1`–`9` |
 | Play notes (MIDI) | Connect a MIDI keyboard, click its port in the sidebar, then play |
 | Play notes (mouse) | Click and hold keys on the on-screen piano |
 | Play notes (computer keyboard) | `A W S E D F T G Y H U J K O L P ;` → C4–E5 |
@@ -49,7 +61,7 @@ The window opens at 1200×860 (minimum size) and centers on the primary display.
 ## Testing & simulation
 
 ```sh
-cargo test                              # 28 unit tests: theory, MIDI parsing, ear-training logic
+cargo test                              # 35 unit tests: theory, MIDI parsing, ear-training, scales
 scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
@@ -58,9 +70,9 @@ The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real 
 
 - synthetic MIDI note-on/note-off events through the ear-training model,
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
-- computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`),
-- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, mode toggle, minor progression spelling/detection, wrong-note hints),
-- real rendered PNG screenshots (`sim-out/01-start.png` … `12-midi-connected.png`, including `10-minor-mode.png` and `11-minor-chord.png`).
+- computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, and Scales shortcuts `1`, `N`),
+- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, major/minor toggle, minor progression spelling/detection, wrong-note hints, scale note ordering, wrong scale note feedback, scale completion),
+- real rendered PNG screenshots (`sim-out/01-start.png` … `15-scales-complete.png`, including `10-minor-mode.png`, `11-minor-chord.png`, `13-scales-start.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
 
@@ -69,18 +81,23 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | File | Responsibility |
 | --- | --- |
 | `src/main.rs` | Window setup, global quit action, `--sim` entry point |
-| `src/app.rs` | Root view: sidebar (MIDI ports, USB hardware), keyboard handling, background MIDI/USB tasks |
-| `src/ear_training.rs` | Ear-training state machine, chord matching/live hints, key/progression controls, on-screen piano |
-| `src/theory.rs` | Keys, spellings, diatonic seventh chords, progressions |
+| `src/app.rs` | Root view: mode navigation, sidebar (MIDI ports, USB hardware), keyboard routing, background MIDI/USB tasks |
+| `src/ear_training.rs` | Ear-training state machine, chord matching/live hints, key/progression controls |
+| `src/scales.rs` | Scales & Modes state machine, scale picker/root controls, step cards |
+| `src/piano.rs` | Shared interactive two-octave on-screen piano |
+| `src/theory.rs` | Keys, spellings, diatonic chords, progressions, scales/modes |
 | `src/midi.rs` | `midir` port enumeration/listening, pure MIDI byte parser, `nusb` USB MIDI scanning/hotplug |
+| `src/icon.rs` | Sets the Dock icon from the embedded PNG at runtime |
 | `src/theme.rs` | Shared color palette |
 | `src/sim.rs` | Offscreen E2E simulator + screenshot capture (`sim` feature only) |
+| `assets/` | App icon PNG + `.icns`; `scripts/make_icon.swift` regenerates them |
 
 Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the ear-training entity.
 
 ## Known limitations
 
-- Progressions are a fixed library of 8 major + 8 minor (no custom progression editor yet); `1`–`5` shortcuts cover the first five of each list.
+- Progressions (8 major + 8 minor) and scales (9) are fixed built-in libraries; no custom progression editor yet.
+- Scale detection matches pitch classes in order (any octave) rather than enforcing a specific register.
 - Minor uses natural-minor scale notes with harmonic-minor `V7`; extreme keys (e.g. G# minor) may show enharmonic spellings instead of double sharps.
 - The on-screen piano is silent — it's a visual/input fallback; pair with a MIDI keyboard or external synth for sound.
 - macOS only for now (gpui_platform Apple backend).
