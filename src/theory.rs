@@ -297,6 +297,26 @@ pub const MINOR_PROGRESSIONS: &[Progression] = &[
         degrees: &[0, 3, 4, 0],
     },
     Progression {
+        name: "i – iiø – V – i",
+        degrees: &[0, 1, 4, 0],
+    },
+    Progression {
+        name: "i – VI – iiø – V",
+        degrees: &[0, 5, 1, 4],
+    },
+    Progression {
+        name: "III – VI – iiø – V",
+        degrees: &[2, 5, 1, 4],
+    },
+    Progression {
+        name: "iiø – V – i",
+        degrees: &[1, 4, 0],
+    },
+    Progression {
+        name: "iiø – V – i – VI",
+        degrees: &[1, 4, 0, 5],
+    },
+    Progression {
         name: "i – VI – III – VII",
         degrees: &[0, 5, 2, 6],
     },
@@ -307,10 +327,6 @@ pub const MINOR_PROGRESSIONS: &[Progression] = &[
     Progression {
         name: "i – iv – VII – III",
         degrees: &[0, 3, 6, 2],
-    },
-    Progression {
-        name: "iiø – V – i",
-        degrees: &[1, 4, 0],
     },
     Progression {
         name: "i – VI – iv – V",
@@ -653,11 +669,17 @@ mod tests {
     fn progressions_are_valid_for_their_mode() {
         for mode in [Mode::Major, Mode::Minor] {
             let progressions = progressions_for(mode);
-            assert!(progressions.len() >= 8);
+            assert_eq!(progressions.len(), if mode == Mode::Major { 8 } else { 12 });
             for p in progressions {
                 assert!(!p.degrees.is_empty());
                 assert!(p.degrees.iter().all(|d| *d < 7));
             }
         }
+        // The minor library has several iiø–V variants, not just one.
+        let minor_ii_v = progressions_for(Mode::Minor)
+            .iter()
+            .filter(|p| p.degrees.windows(2).any(|w| w == [1, 4]))
+            .count();
+        assert!(minor_ii_v >= 4);
     }
 }
