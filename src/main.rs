@@ -11,6 +11,7 @@ mod icon;
 mod intervals;
 mod midi;
 mod piano;
+mod player;
 mod roman;
 mod scales;
 mod staff;
@@ -43,6 +44,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         icon::set_dock_icon();
         staff::load_fonts(cx);
+        audio::init();
         let bounds = Bounds::centered(None, size(px(1200.), px(860.)), cx);
         cx.open_window(
             WindowOptions {

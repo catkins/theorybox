@@ -1,17 +1,13 @@
-//! Tiny built-in synth so the app can play notes, chords, scales and
-//! progressions without any extra audio crates. Generates a mono 16-bit WAV
-//! and plays it through macOS `afplay` (silenced in test/simulator builds).
-//! The latest synthesized waveform is also published for the sidebar scope.
+//! Tiny built-in synth: additive oscillators with waveform/tone/ring controls.
+//! Renders mono PCM buffers that `src/player.rs` mixes and plays through one
+//! persistent `cpal` output stream (disabled in test/simulator builds). The
+//! latest synthesized waveform is also published for the sidebar scope.
 
 use std::f32::consts::TAU;
-#[cfg(not(any(test, feature = "sim")))]
-use std::path::PathBuf;
-#[cfg(not(any(test, feature = "sim")))]
-use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const SAMPLE_RATE: u32 = 44_100;
+pub(crate) const SAMPLE_RATE: u32 = 44_100;
 const TAIL_SECS: f32 = 0.35;
 const SCOPE_TIMEBASE_SECS: f32 = 0.012;
 
@@ -139,6 +135,11 @@ pub fn settings() -> SynthSettings {
         tone: 2,
         ring: Ring::Natural,
     })
+}
+
+/// Warm up the persistent output stream at app startup.
+pub fn init() {
+    crate::player::init();
 }
 
 pub fn set_waveform(waveform: Waveform) {
@@ -397,28 +398,20 @@ fn decode_wav(wav: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-fn set_scope(samples: Vec<f32>, notes: Vec<ScopeNote>, started_at: Instant) {
+fn set_scope(samples: Arc<[f32]>, notes: Vec<ScopeNote>, started_at: Instant) {
     if samples.is_empty() {
         return;
     }
     let duration_secs = samples.len() as f32 / SAMPLE_RATE as f32;
     if let Ok(mut slot) = SCOPE.lock() {
         *slot = Some(ScopeFrame {
-            samples: Arc::from(samples.into_boxed_slice()),
+            samples,
             sample_rate: SAMPLE_RATE,
             started_at,
             duration_secs,
             notes: Arc::from(notes.into_boxed_slice()),
         });
     }
-}
-
-fn publish_wav(wav: &[u8], notes: &[ScopeNote]) {
-    let samples = decode_wav(wav);
-    if samples.is_empty() {
-        return;
-    }
-    set_scope(samples, notes.to_vec(), Instant::now());
 }
 
 fn rebuild_note_scope(voices: &[NoteVoice]) {
@@ -454,10 +447,10 @@ fn rebuild_note_scope(voices: &[NoteVoice]) {
             mix[target] += *sample;
         }
     }
-    set_scope(mix, notes, earliest);
+    set_scope(Arc::from(mix.into_boxed_slice()), notes, earliest);
 }
 
-fn add_note_voice(midi: u8, samples: Vec<f32>, started_at: Instant) {
+fn add_note_voice(midi: u8, samples: Arc<[f32]>, started_at: Instant) {
     if samples.is_empty() {
         return;
     }
@@ -468,7 +461,7 @@ fn add_note_voice(midi: u8, samples: Vec<f32>, started_at: Instant) {
         });
         voices.push(NoteVoice {
             midi,
-            samples: Arc::from(samples.into_boxed_slice()),
+            samples,
             started_at,
         });
         rebuild_note_scope(&voices);
@@ -504,45 +497,6 @@ pub fn test_play_requests() -> u64 {
     PLAY_REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(not(any(test, feature = "sim")))]
-static CURRENT: Mutex<Option<(Child, PathBuf)>> = Mutex::new(None);
-#[cfg(not(any(test, feature = "sim")))]
-static NOTE_PLAYERS: Mutex<Vec<(Child, PathBuf)>> = Mutex::new(Vec::new());
-#[cfg(not(any(test, feature = "sim")))]
-static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(not(any(test, feature = "sim")))]
-fn temp_wav_path(kind: &str) -> (u64, PathBuf) {
-    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    (
-        id,
-        std::env::temp_dir().join(format!("theorybox-{kind}-{}-{id}.wav", std::process::id())),
-    )
-}
-
-#[cfg(not(any(test, feature = "sim")))]
-fn stop_notes(players: &mut Vec<(Child, PathBuf)>) {
-    for (mut child, path) in players.drain(..) {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(not(any(test, feature = "sim")))]
-fn prune_notes(players: &mut Vec<(Child, PathBuf)>) {
-    let mut i = 0;
-    while i < players.len() {
-        let finished = matches!(players[i].0.try_wait(), Ok(Some(_)));
-        if finished {
-            let (_, path) = players.remove(i);
-            let _ = std::fs::remove_file(path);
-        } else {
-            i += 1;
-        }
-    }
-}
-
 /// Play a single note immediately without interrupting other notes. Used for
 /// the on-screen piano and computer keyboard so they sound like an instrument.
 pub fn play_note(note: u8) {
@@ -550,26 +504,16 @@ pub fn play_note(note: u8) {
     let step_secs = settings.ring.note_step_secs();
     let blocks = [vec![note]];
     let wav = synth_wav_with_settings(&blocks, step_secs, settings);
-    let samples = decode_wav(&wav);
-    add_note_voice(note, samples, Instant::now());
-    #[cfg(not(any(test, feature = "sim")))]
-    {
-        let (_, path) = temp_wav_path("note");
-        if std::fs::write(&path, wav).is_err() {
-            return;
-        }
-        if let Ok(mut players) = NOTE_PLAYERS.lock() {
-            prune_notes(&mut players);
-            if let Ok(child) = Command::new("afplay").arg(&path).spawn() {
-                players.push((child, path));
-            } else {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+    let samples: Arc<[f32]> = Arc::from(decode_wav(&wav).into_boxed_slice());
+    if samples.is_empty() {
+        return;
     }
+    let started_at = Instant::now();
+    add_note_voice(note, samples.clone(), started_at);
+    crate::player::play_note(samples);
 }
 
-/// Play sequential blocks through `afplay`, interrupting any previous sound.
+/// Play sequential blocks, interrupting any previous clip.
 pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
     #[cfg(feature = "sim")]
     PLAY_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -578,27 +522,13 @@ pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
     }
     clear_note_voices();
     let wav = synth_wav(blocks, step_secs);
-    publish_wav(&wav, &block_notes(blocks, step_secs));
-    #[cfg(not(any(test, feature = "sim")))]
-    {
-        let (_, path) = temp_wav_path("clip");
-        if std::fs::write(&path, wav).is_err() {
-            return;
-        }
-        if let Ok(mut players) = NOTE_PLAYERS.lock() {
-            stop_notes(&mut players);
-        }
-        if let Ok(mut guard) = CURRENT.lock() {
-            if let Some((mut old, old_path)) = guard.take() {
-                let _ = old.kill();
-                let _ = old.wait();
-                let _ = std::fs::remove_file(old_path);
-            }
-            if let Ok(child) = Command::new("afplay").arg(&path).spawn() {
-                *guard = Some((child, path));
-            }
-        }
+    let samples: Arc<[f32]> = Arc::from(decode_wav(&wav).into_boxed_slice());
+    if samples.is_empty() {
+        return;
     }
+    let notes = block_notes(blocks, step_secs);
+    set_scope(samples.clone(), notes, Instant::now());
+    crate::player::play_clip(samples);
 }
 
 /// Convenience: one chord/resonance.
@@ -715,9 +645,17 @@ mod tests {
     #[test]
     fn overlapping_note_voices_are_summed_in_scope() {
         clear_note_voices();
-        add_note_voice(60, vec![0.25; 2000], Instant::now());
+        add_note_voice(
+            60,
+            Arc::from(vec![0.25_f32; 2000].into_boxed_slice()),
+            Instant::now(),
+        );
         std::thread::sleep(std::time::Duration::from_millis(3));
-        add_note_voice(64, vec![0.25; 2000], Instant::now());
+        add_note_voice(
+            64,
+            Arc::from(vec![0.25_f32; 2000].into_boxed_slice()),
+            Instant::now(),
+        );
         let frame = scope_snapshot().expect("voice mix should publish a scope frame");
         assert_eq!(frame.notes.len(), 2);
         let peak = frame
