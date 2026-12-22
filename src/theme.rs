@@ -35,7 +35,6 @@ pub const DANGER_DIM: u32 = 0x341c1e;
 // Tonnetz
 pub const TONNETZ_MAJOR_FILL: u32 = 0x131c31;
 pub const TONNETZ_MAJOR_SELECTED: u32 = 0x253a6b;
-pub const TONNETZ_MAJOR_BORDER: u32 = 0x3c4f7d;
 pub const TONNETZ_MINOR_FILL: u32 = 0x231b16;
 pub const TONNETZ_MINOR_SELECTED: u32 = 0x553b16;
 pub const TONNETZ_MINOR_TEXT: u32 = 0xf6c56b;
