@@ -28,6 +28,7 @@ use crate::scales::{ScaleDrill, ScalesTraining};
 use crate::staff;
 use crate::theme;
 use crate::theory::{self, Key, Mode, SCALES};
+use crate::tonnetz::{TonnetzTrainer, Triad, TriadQuality};
 use crate::voice_leading::VoiceLeading;
 
 pub fn requested_output_dir() -> Option<PathBuf> {
@@ -54,6 +55,7 @@ struct Sim {
     roman: Entity<RomanTrainer>,
     ear: Entity<EarTraining>,
     voice: Entity<VoiceLeading>,
+    tonnetz: Entity<TonnetzTrainer>,
     out_dir: PathBuf,
     checks: usize,
 }
@@ -75,6 +77,7 @@ impl Sim {
         let roman = cx.update(|app| root.read(app).roman());
         let ear = cx.update(|app| root.read(app).ear_training());
         let voice = cx.update(|app| root.read(app).voice_leading());
+        let tonnetz = cx.update(|app| root.read(app).tonnetz());
         let handle: AnyWindowHandle = window.into();
         cx.run_until_parked();
         Ok(Self {
@@ -88,6 +91,7 @@ impl Sim {
             roman,
             ear,
             voice,
+            tonnetz,
             out_dir: out_dir.to_path_buf(),
             checks: 0,
         })
@@ -261,6 +265,22 @@ impl Sim {
 
     fn send_voice_midi(&mut self, event: MidiEvent) {
         self.update_voice(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn update_tonnetz(
+        &mut self,
+        f: impl FnOnce(&mut TonnetzTrainer, &mut gpui::Context<TonnetzTrainer>),
+    ) {
+        self.tonnetz.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn tonnetz_read<R>(&self, f: impl FnOnce(&TonnetzTrainer) -> R) -> R {
+        let e = self.tonnetz.clone();
+        self.cx.read(|app| f(e.read(app)))
     }
 
     fn screenshot(&mut self, name: &str) -> Result<()> {
@@ -848,6 +868,34 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "smooth Bbmaj7 completes the voice-leading progression",
     )?;
     sim.screenshot("22-voice-leading")?;
+
+    // ---- 17. Neo-Riemannian Tonnetz ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::Tonnetz, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.update_tonnetz(|t, _| t.set_triad(Triad::new(0, TriadQuality::Major)));
+    sim.check(
+        sim.tonnetz_read(|t| t.current().name() == "C" && t.history_len() == 1),
+        "Tonnetz starts from a clean C major triad",
+    )?;
+    sim.cx.simulate_keystrokes(sim.window, "r");
+    sim.check(
+        sim.tonnetz_read(|t| t.current().name() == "Am" && t.moves() == 1 && t.history_len() == 2),
+        "pressing 'r' applies the Relative transform C → Am",
+    )?;
+    sim.cx.simulate_keystrokes(sim.window, "l");
+    sim.check(
+        sim.tonnetz_read(|t| t.current().name() == "F" && t.moves() == 2),
+        "pressing 'l' on Am gives F major",
+    )?;
+    sim.cx.simulate_keystrokes(sim.window, "p");
+    sim.check(
+        sim.tonnetz_read(|t| t.current().name() == "Fm" && t.moves() == 3 && t.history_len() == 4),
+        "pressing 'p' on F gives F minor",
+    )?;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    sim.screenshot("23-tonnetz")?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

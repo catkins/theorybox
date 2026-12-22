@@ -4,7 +4,7 @@ A little music theory trainer for macOS, built in Rust on [gpui](https://gpui.rs
 
 Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback. There's also a **Scales & Modes** module: choose a root and a scale, then play its notes in order from root to octave.
 
-There are now **seven modules** in the sidebar: **Chord Progressions**, **Scales & Modes**, **Chord Builder**, **Intervals**, **Roman Numerals**, **Ear Training**, and **Voice Leading**.
+There are now **eight modules** in the sidebar: **Chord Progressions**, **Scales & Modes**, **Chord Builder**, **Intervals**, **Roman Numerals**, **Ear Training**, **Voice Leading**, and the **Tonnetz** honeycomb explorer.
 
 **On the names:** *Chord Progressions* is a guided reading/playing trainer (it shows the staff and checks what you play — true listening practice lives under **Ear Training**, which uses the built-in synth).
 
@@ -17,11 +17,11 @@ Rendered by the app's offscreen simulator (`scripts/simulate.sh`):
 | ![Chord Progressions](docs/screenshots/chord-progressions.png) | ![Scales & Modes](docs/screenshots/scales-modes.png) |
 | ![Chord Builder](docs/screenshots/chord-builder.png) | ![Intervals](docs/screenshots/intervals.png) |
 | ![Roman Numerals](docs/screenshots/roman-numerals.png) | ![Ear Training](docs/screenshots/ear-training.png) |
-| ![Voice Leading](docs/screenshots/voice-leading.png) | |
+| ![Voice Leading](docs/screenshots/voice-leading.png) | ![Neo-Riemannian Tonnetz](docs/screenshots/tonnetz.png) |
 
 ## Features
 
-- **Seven modules** — switch from the compact mode list in the sidebar: Chord Progressions, Scales & Modes, Chord Builder, Intervals, Roman Numerals, Ear Training, Voice Leading.
+- **Eight modules** — switch from the compact mode list in the sidebar: Chord Progressions, Scales & Modes, Chord Builder, Intervals, Roman Numerals, Ear Training, Voice Leading, Tonnetz.
 - **Chord Progressions** — 20 diatonic progressions (8 major, 12 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats). Key tonic is chosen from a **circle of fifths** in the key card (Major/Minor toggle beside it).
 - **Shared circle of fifths** — the same reusable widget (`src/circle.rs`) picks the tonic in Chord Progressions (compact style beside the mode toggle) and Scales & Modes (large style): 12 nodes in fifths order with both spellings on accidental nodes, click any node to select, centre shows the correctly spelled current key/root.
   - Major: `ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`, `I–ii–IV–V`, `I–vi–ii–V`, `iii–vi–ii–V`.
@@ -32,6 +32,7 @@ Rendered by the app's offscreen simulator (`scripts/simulate.sh`):
 - **Roman Numerals** — random major or minor key plus a diatonic Roman numeral (`i`, `iiø`, `V7`, `VI`, …). Build the four-tone chord; the reference stave is revealed on success (with **Hear chord** available).
 - **True Ear Training** — synthesized audio clips with 8 quiz types: **Intervals**, **Chord Quality**, **Inversions**, **Cadences**, **Progressions**, **Scales & Modes**, **Key Signatures** (visual clue), and **Playback** (listen to a 4-note pattern and reproduce it on MIDI/on-screen piano). Multiple-choice questions give four options, immediate scoring and explanations; **Hear again** replays.
 - **Voice Leading** — connect 3- or 4-chord progressions (`ii–V–I`, `vi–ii–V–I`, `I–vi–ii–V`) so every voice moves at most **2 semitones** between chords. Chord tones are validated, voice matching is optimised over all pairings, and jumps/extra voices are explained.
+- **Neo-Riemannian Tonnetz** — a clickable triangular lattice of all **24 major and minor triads** (3×4 fundamental grid, 20 pitch-class vertices). Major triangles are blue, minor triangles amber; the active triad's triangle and three vertices light up. Click any triad or travel via **P** (parallel), **L** (leading-tone exchange), and **R** (relative) — each move changes one note by a semitone and plays the new triad. Shows target chords on the P/L/R buttons, a clickable **Path** of recent triads, a move counter, and syncs with the synth scope (which names the active chord). `N` picks a random triad.
 - **Scale degree finder** — inside Scales & Modes, a drill toggle asks for a random degree of the current scale/mode (“Find degree 5 of F# Major”) with no target dot on the keyboard; wrong notes identify which degree you actually played.
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
 - **Built-in audio + synth scope** — `src/audio.rs` synthesizes PCM tones (additive sine partials with envelopes) and `src/player.rs` mixes/plays them through one persistent `cpal` output stream (CoreAudio on macOS) with linear resampling to the device rate; no subprocesses or temp files. Hear buttons, Ear Training clips, and every computer-keyboard or on-screen-piano note use it (notes can overlap for chords/arpeggios). A live **Synth Scope** above the sidebar tip plots the latest synthesized waveform directly from PCM samples and animates at 30 fps while sound is active. Overlapping computer-keyboard / on-screen-piano notes are summed as separate voices on a shared timeline, so held chords show the combined polyphonic waveform. It is note-aware: it picks the newest sounding block and lowest note as its trigger, locks the horizontal window to a whole number of that note's cycles (advancing only by whole periods), auto-gains the trace through the decay, and labels the active harmony: a chord name when multiple notes are sounding (with slash bass for inversions, e.g. `LIVE · Cmaj7/E`), joined note names if the set isn't a tertian chord, or the trigger note otherwise (`LIVE · C4`). Three full-width, evenly spaced control rows under the trace shape the actual synthesis: **WAVE** (Soft / Bright / Hollow / Pure), **TONE** (five harmonic-brightness steps), and **RING** (Short / Natural / Long decay). Playback is silenced in unit tests/simulator builds (the simulator asserts quiz/audio-question state, clip requests, and scope publishing).
@@ -39,7 +40,7 @@ Rendered by the app's offscreen simulator (`scripts/simulate.sh`):
 - **Engraved staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notation glyphs (clef, noteheads, accidentals) come from **Bravura**, the reference SMuFL engraving font (bundled under the SIL OFL), placed on the standard SMuFL em/staff-space grid with collision-avoiding accidental columns. Done/current/upcoming notes are color-coded on the stave.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
-- **Keyboard shortcuts** — every action button shows its key: `R` hears/replays the current clip (Hear chord/interval/again), `I` toggles Chord Builder inversions, and `N` advances the exercise (new key/root/chord/interval/numeral/question/exercise, or Next degree in Scales' Degree finder). `1`–`8` pick a progression in Chord Progressions, `1`–`9` pick a scale in Scales & Modes, `1`–`3` pick a Voice Leading progression, and `1`–`4` answer an Ear Training multiple-choice question. `M` toggles Major/Minor on the same tonic. `A`–`;` play notes (with synth audio). `⌘Q` quits.
+- **Keyboard shortcuts** — every action button shows its key: `R` hears/replays the current clip in Chord Builder/Intervals/Roman/Ear Training, `I` toggles Chord Builder inversions, and `N` advances the exercise (new key/root/chord/interval/numeral/question/exercise/random Tonnetz triad, or Next degree in Scales' Degree finder). In **Tonnetz**, `P` / `L` / `R` apply parallel / leading-tone / relative transforms (`P`/`L`/`R` are reserved there instead of playing piano notes). `1`–`8` pick a progression in Chord Progressions, `1`–`9` pick a scale in Scales & Modes, `1`–`3` pick a Voice Leading progression, and `1`–`4` answer an Ear Training multiple-choice question. `M` toggles Major/Minor on the same tonic. `A`–`;` play notes (with synth audio). `⌘Q` quits.
 - **Integrated window chrome** — no native titlebar strip and no extra header row: content starts near the top of the window (14 px page top padding), while the traffic lights sit directly over the sidebar's compact TheoryBox brand row. That brand row is the drag handle and supports double-click titlebar actions.
 - **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
 
@@ -72,7 +73,7 @@ The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's fon
 
 | Action | How |
 | --- | --- |
-| Switch module | Click any of the 7 modes in the sidebar |
+| Switch module | Click any of the 8 modes in the sidebar |
 | Pick a key / root | Click a node on the **circle of fifths**, or press **↻ New key** / **↻ New root** / `N` for a random one |
 | Toggle Major / Minor | Click **Major**/**Minor** beside the circle in Chord Progressions, or press `M` |
 | Pick a progression | Click a progression pill or press `1`–`8` (Voice Leading: `1`–`3`) |
@@ -81,6 +82,7 @@ The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's fon
 | Toggle inversions | Click **Inversions** in Chord Builder or press `I` |
 | Answer a quiz | Click an option or press `1`–`4` in Ear Training |
 | Next exercise | Click the module's **↻ New …** button or press `N` (in Degree finder, `N` is **Next degree**) |
+| Explore the Tonnetz | Click any triad triangle/chip, press `P`/`L`/`R` to transform the current triad, press `N` for a random triad, or click a **Path** chip to revisit it |
 | Play notes (MIDI) | Connect a MIDI keyboard, click its port in the sidebar, then play |
 | Play notes (mouse) | Click and hold keys on the on-screen piano (synthesized note audio) |
 | Play notes (computer keyboard) | `A W S E D F T G Y H U J K O L P ;` → C4–E5 (synthesized note audio; `R`/`I` are reserved for actions because `H` is A4) |
@@ -90,7 +92,7 @@ The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's fon
 ## Testing & simulation
 
 ```sh
-cargo test                              # 70 unit tests: theory, MIDI parsing, staff, circle, scales, chords, interval/chord builder, Roman numerals, voice leading, ear-training quizzes, WAV synth controls + polyphonic scope mixing + trigger + chord naming + cpal mixer/resampling
+cargo test                              # 74 unit tests: theory, MIDI parsing, staff, circle, scales, chords, interval/chord builder, Roman numerals, voice leading, tonnetz transforms/lattice, ear-training quizzes, WAV synth controls + polyphonic scope mixing + trigger + chord naming + cpal mixer/resampling
 scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
@@ -100,8 +102,8 @@ The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real 
 - synthetic MIDI note-on/note-off events through the chord-progression trainer, **Chord Builder** (inversions + bass validation), **Intervals**, **Roman Numerals**, **Voice Leading** (smooth and rejected motion), and Ear Training **Playback**,
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
 - computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, `R`, `I`, quiz number keys, and Scales shortcuts `1`, `N` including Degree finder),
-- interactions across all seven modules: scale-degree finder, chord builder target playback, intervals, Roman numeral solve + stave reveal, Ear Training choice scoring + playback sequence, voice-leading completion; plus circle-of-fifths key/root selection, mode switching, and all the earlier chord/scale assertions,
-- real rendered PNG screenshots (`sim-out/01-start.png` … `22-voice-leading.png`, covering every module: `16-scale-degree.png`, `17-chord-builder.png`, `18-intervals.png` (with the scope waveform live), `19-roman-numerals.png`, `20-ear-training.png`, `21-ear-playback.png`, `22-voice-leading.png`).
+- interactions across all eight modules: scale-degree finder, chord builder target playback, intervals, Roman numeral solve + stave reveal, Ear Training choice scoring + playback sequence, voice-leading completion, and Tonnetz `R → L → P` keyboard transforms; plus circle-of-fifths key/root selection, mode switching, and all the earlier chord/scale assertions,
+- real rendered PNG screenshots (`sim-out/01-start.png` … `23-tonnetz.png`, covering every module: `16-scale-degree.png`, `17-chord-builder.png`, `18-intervals.png` (with the scope waveform live), `19-roman-numerals.png`, `20-ear-training.png`, `21-ear-playback.png`, `22-voice-leading.png`, `23-tonnetz.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
 
@@ -117,6 +119,7 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | `src/piano.rs` | Shared interactive two-octave on-screen piano |
 | `src/staff.rs` | Treble-staff notation: pitch placement, chord/scale voicing, accidentals, ledger lines, stems |
 | `src/theory.rs` | Keys, spellings, diatonic chords, progressions, scales/modes |
+| `src/tonnetz.rs` | Neo-Riemannian Tonnetz explorer: 24-triad lattice geometry, P/L/R transforms, clickable triangles/vertices, path history, rendering |
 | `src/midi.rs` | `midir` port enumeration/listening, pure MIDI byte parser, `nusb` USB MIDI scanning/hotplug |
 | `src/audio.rs` | Built-in PCM synth with waveform/tone/ring controls, note/clip staging, voice-summed waveform snapshot for the sidebar scope |
 | `src/player.rs` | Persistent `cpal` output stream, real-time clip/note mixer, 44.1 kHz → device-rate resampling, sample-format conversion (no-op in test/sim) |

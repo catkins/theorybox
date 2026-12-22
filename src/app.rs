@@ -17,6 +17,7 @@ use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevi
 use crate::roman::RomanTrainer;
 use crate::scales::ScalesTraining;
 use crate::theme;
+use crate::tonnetz::{TonnetzTrainer, Transform};
 use crate::voice_leading::VoiceLeading;
 
 /// Computer-keyboard piano mapping: classic `A W S E D F T G Y H U J K` layout,
@@ -51,6 +52,7 @@ pub enum Mode {
     RomanNumerals,
     EarTraining,
     VoiceLeading,
+    Tonnetz,
 }
 
 pub struct TheoryBox {
@@ -61,6 +63,7 @@ pub struct TheoryBox {
     roman: Entity<RomanTrainer>,
     ear_training: Entity<EarTraining>,
     voice_leading: Entity<VoiceLeading>,
+    tonnetz: Entity<TonnetzTrainer>,
     mode: Mode,
     focus_handle: FocusHandle,
 
@@ -110,6 +113,7 @@ impl TheoryBox {
         let roman = cx.new(|_| RomanTrainer::new());
         let ear_training = cx.new(|_| EarTraining::new());
         let voice_leading = cx.new(|_| VoiceLeading::new());
+        let tonnetz = cx.new(|_| TonnetzTrainer::new());
         let focus_handle = cx.focus_handle();
 
         if hardware {
@@ -127,6 +131,7 @@ impl TheoryBox {
             roman,
             ear_training,
             voice_leading,
+            tonnetz,
             mode: Mode::ChordTrainer,
             focus_handle,
             usb_devices: Vec::new(),
@@ -243,6 +248,10 @@ impl TheoryBox {
                 self.voice_leading
                     .update(cx, |view, cx| view.handle_midi_event(event, cx));
             }
+            Mode::Tonnetz => {
+                self.tonnetz
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
         }
     }
 
@@ -348,6 +357,7 @@ impl TheoryBox {
         self.roman.update(cx, |v, cx| v.clear_held(cx));
         self.ear_training.update(cx, |v, cx| v.clear_held(cx));
         self.voice_leading.update(cx, |v, cx| v.clear_held(cx));
+        self.tonnetz.update(cx, |v, cx| v.clear_held(cx));
     }
 
     /// Switch the active training mode.
@@ -359,6 +369,8 @@ impl TheoryBox {
         self.mode = mode;
         if mode == Mode::EarTraining {
             self.ear_training.update(cx, |quiz, cx| quiz.activate(cx));
+        } else if mode == Mode::Tonnetz {
+            self.tonnetz.update(cx, |trainer, cx| trainer.activate(cx));
         }
         cx.notify();
     }
@@ -396,6 +408,11 @@ impl TheoryBox {
     #[cfg(feature = "sim")]
     pub fn voice_leading(&self) -> Entity<VoiceLeading> {
         self.voice_leading.clone()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn tonnetz(&self) -> Entity<TonnetzTrainer> {
+        self.tonnetz.clone()
     }
 
     // ---- Simulator hooks (only compiled with the `sim` feature) ----
@@ -474,8 +491,20 @@ impl TheoryBox {
                 Mode::EarTraining => {
                     self.ear_training.update(cx, |v, cx| v.hear_again(cx));
                 }
+                Mode::Tonnetz => {
+                    self.tonnetz
+                        .update(cx, |v, cx| v.apply_transform(Transform::R, cx));
+                }
                 _ => {}
             },
+            "p" if self.mode == Mode::Tonnetz => {
+                self.tonnetz
+                    .update(cx, |v, cx| v.apply_transform(Transform::P, cx));
+            }
+            "l" if self.mode == Mode::Tonnetz => {
+                self.tonnetz
+                    .update(cx, |v, cx| v.apply_transform(Transform::L, cx));
+            }
             "i" => {
                 if self.mode == Mode::ChordBuilder {
                     self.chord_builder
@@ -503,6 +532,9 @@ impl TheoryBox {
                 }
                 Mode::VoiceLeading => {
                     self.voice_leading.update(cx, |v, cx| v.new_exercise(cx));
+                }
+                Mode::Tonnetz => {
+                    self.tonnetz.update(cx, |v, cx| v.new_triad(cx));
                 }
             },
             "m" => {
@@ -993,7 +1025,7 @@ impl TheoryBox {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(section_label("MODE"))
                     .children({
                         let modes = [
@@ -1004,6 +1036,7 @@ impl TheoryBox {
                             (Mode::RomanNumerals, "IV", "Roman Numerals"),
                             (Mode::EarTraining, "♪", "Ear Training"),
                             (Mode::VoiceLeading, "⇄", "Voice Leading"),
+                            (Mode::Tonnetz, "△", "Tonnetz"),
                         ];
                         modes.into_iter().enumerate().map(move |(i, (mode, icon, title))| {
                             let selected = self.mode == mode;
@@ -1269,6 +1302,9 @@ impl TheoryBox {
                                 Mode::VoiceLeading => {
                                     "Connect the chords in order; keep every voice within 2 semitones. N new exercise · 1–3 progression · A–K notes."
                                 }
+                                Mode::Tonnetz => {
+                                    "Move around the Tonnetz with P (parallel), L (leading-tone), R (relative). N random triad · click any triangle."
+                                }
                             }),
                     ),
             )
@@ -1406,6 +1442,7 @@ impl Render for TheoryBox {
                         Mode::RomanNumerals => self.roman.clone().into_any_element(),
                         Mode::EarTraining => self.ear_training.clone().into_any_element(),
                         Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
+                        Mode::Tonnetz => self.tonnetz.clone().into_any_element(),
                     }),
             )
     }

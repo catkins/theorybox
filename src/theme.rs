@@ -32,6 +32,17 @@ pub const WARNING: u32 = 0xfbbf24;
 pub const DANGER: u32 = 0xf87171;
 pub const DANGER_DIM: u32 = 0x341c1e;
 
+// Tonnetz
+pub const TONNETZ_MAJOR_FILL: u32 = 0x131c31;
+pub const TONNETZ_MAJOR_SELECTED: u32 = 0x253a6b;
+pub const TONNETZ_MAJOR_BORDER: u32 = 0x3c4f7d;
+pub const TONNETZ_MINOR_FILL: u32 = 0x231b16;
+pub const TONNETZ_MINOR_SELECTED: u32 = 0x553b16;
+pub const TONNETZ_MINOR_TEXT: u32 = 0xf6c56b;
+pub const TONNETZ_MINOR_SOFT: u32 = 0x2c2215;
+pub const TONNETZ_MINOR_BORDER: u32 = 0x6b5221;
+pub const TONNETZ_EDGE: u32 = 0x2f3a50;
+
 // Oscilloscope
 pub const SCOPE_BG: u32 = 0x0a0f17;
 pub const SCOPE_GRID: u32 = 0x222c3c;

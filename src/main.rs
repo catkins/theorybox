@@ -17,6 +17,7 @@ mod scales;
 mod staff;
 mod theme;
 mod theory;
+mod tonnetz;
 mod voice_leading;
 
 #[cfg(all(feature = "sim", target_os = "macos"))]
