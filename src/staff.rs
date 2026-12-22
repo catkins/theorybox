@@ -9,6 +9,13 @@ use gpui::{div, prelude::*, px, relative, rgb, rgba, AnyElement, FontWeight};
 use crate::theme;
 use crate::theory::Chord;
 
+/// Register the bundled Bravura SMuFL music engraving font with gpui.
+pub fn load_fonts(cx: &gpui::App) {
+    let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+        &include_bytes!("../assets/fonts/TheoryBoxNotation.otf")[..],
+    )]);
+}
+
 /// Spacing between adjacent staff lines (logical pixels).
 pub const LINE_GAP: f32 = 12.0;
 /// Half a line gap: the distance between adjacent diatonic steps.
@@ -20,9 +27,19 @@ pub const STAFF_BOTTOM: f32 = 66.0; // STAFF_TOP + 4 * LINE_GAP
 /// Height of the chord-progression staff container.
 pub const STAFF_H: f32 = 104.0;
 /// Height of the scale staff container (leaves room for note names).
-pub const SCALE_STAFF_H: f32 = 128.0;
+pub const SCALE_STAFF_H: f32 = 120.0;
 
 const CLEF_WIDTH: f32 = 36.0;
+/// SMuFL convention: 1 em = 4 staff spaces, and the glyph baseline is the
+/// vertical origin of noteheads/accidentals/clefs.
+const BRAVURA_SIZE: f32 = LINE_GAP * 4.0;
+/// Bravura's OS/2 metrics are symmetric, so with a 1em line box the baseline
+/// sits at half the box height.
+const BRAVURA_BASELINE: f32 = BRAVURA_SIZE / 2.0;
+const CLEF_GLYPH: &str = "\u{E050}";
+const NOTEHEAD_BLACK_GLYPH: &str = "\u{E0A4}";
+/// Half of the SMuFL noteheadBlack advance width (1.18 staff spaces).
+const NOTEHEAD_HALF_WIDTH: f32 = 1.18 * LINE_GAP / 2.0;
 /// Diatonic position of the middle line (B4): notes on or above it get stems down.
 const MIDDLE_LINE_POS: i32 = 4;
 /// Diatonic position of E4, the bottom staff line: `4 * 7 + 2`.
@@ -97,27 +114,66 @@ pub fn letter_index(name: &str) -> Option<u8> {
     }
 }
 
-/// The accidental symbol(s) in a note name, if any (including double accidentals).
-pub fn accidental(name: &str) -> Option<&'static str> {
+/// A SMuFL accidental glyph and its bounding box in staff spaces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Accidental {
+    pub glyph: &'static str,
+    pub width: f32,
+    /// Vertical extents relative to the note's baseline (staff spaces).
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Look up the Bravura glyph for a note name's accidental, if any.
+pub fn accidental_info(name: &str) -> Option<Accidental> {
     let mut chars = name.chars();
     chars.next()?;
     match chars.next()? {
         '#' => {
             if chars.next() == Some('#') {
-                Some("♯♯")
+                Some(Accidental {
+                    glyph: "\u{E263}",
+                    width: 0.988,
+                    top: 0.508,
+                    bottom: -0.5,
+                })
             } else {
-                Some("♯")
+                Some(Accidental {
+                    glyph: "\u{E262}",
+                    width: 0.996,
+                    top: 1.4,
+                    bottom: -1.392,
+                })
             }
         }
         'b' => {
             if chars.next() == Some('b') {
-                Some("♭♭")
+                Some(Accidental {
+                    glyph: "\u{E264}",
+                    width: 1.644,
+                    top: 1.748,
+                    bottom: -0.7,
+                })
             } else {
-                Some("♭")
+                Some(Accidental {
+                    glyph: "\u{E260}",
+                    width: 0.904,
+                    top: 1.756,
+                    bottom: -0.7,
+                })
             }
         }
         _ => None,
     }
+}
+
+fn music_glyph(glyph: &'static str, color: u32) -> impl IntoElement {
+    div()
+        .font_family("TheoryBox Notation")
+        .text_size(px(BRAVURA_SIZE))
+        .line_height(px(BRAVURA_SIZE))
+        .text_color(rgb(color))
+        .child(glyph)
 }
 
 /// Diatonic staff position for a spelled note (0 = E4 on the bottom line).
@@ -198,9 +254,9 @@ fn staff_lines() -> Vec<AnyElement> {
             div()
                 .absolute()
                 .left(px(0.0))
-                .top(px(STAFF_TOP + i as f32 * LINE_GAP))
+                .top(px(STAFF_TOP + i as f32 * LINE_GAP - 0.6))
                 .w_full()
-                .h(px(1.0))
+                .h(px(1.2))
                 .bg(rgb(STAFF_LINE))
                 .into_any()
         })
@@ -208,15 +264,14 @@ fn staff_lines() -> Vec<AnyElement> {
 }
 
 fn clef() -> impl IntoElement {
+    // The SMuFL treble clef origin sits on the G4 line (second line up).
+    let g4_line_y = STAFF_BOTTOM - 2.0 * HALF_GAP;
     div()
         .absolute()
         .left(px(2.0))
-        .top(px(-4.0))
-        .text_size(px(54.0))
-        .line_height(px(52.0))
-        .font_weight(FontWeight::NORMAL)
-        .text_color(rgb(theme::TEXT_SECONDARY))
-        .child("𝄞")
+        .top(px(g4_line_y - BRAVURA_BASELINE))
+        .w(px(40.0))
+        .child(music_glyph(CLEF_GLYPH, theme::TEXT_SECONDARY))
 }
 
 /// Draw a single note head (with accidental, ledger lines, halo, and optional stem).
@@ -226,6 +281,7 @@ fn render_pitch(
     state: NoteState,
     stem_up: Option<bool>,
     halo: bool,
+    accidental_left: Option<f32>,
 ) -> AnyElement {
     let color = state.note_color();
     let label_color = state.label_color();
@@ -254,9 +310,9 @@ fn render_pitch(
                 div()
                     .absolute()
                     .left(px(-12.0))
-                    .top(px(dy - 0.5))
+                    .top(px(dy - 0.6))
                     .w(px(24.0))
-                    .h(px(1.0))
+                    .h(px(1.2))
                     .bg(rgb(STAFF_LINE))
                     .into_any(),
             );
@@ -270,9 +326,9 @@ fn render_pitch(
                 div()
                     .absolute()
                     .left(px(-12.0))
-                    .top(px(dy - 0.5))
+                    .top(px(dy - 0.6))
                     .w(px(24.0))
-                    .h(px(1.0))
+                    .h(px(1.2))
                     .bg(rgb(STAFF_LINE))
                     .into_any(),
             );
@@ -280,27 +336,24 @@ fn render_pitch(
         }
     }
 
-    if let Some(acc) = accidental(&pitch.name) {
-        let double = acc.chars().count() > 1;
+    if let Some(info) = accidental_info(&pitch.name) {
+        let left =
+            accidental_left.unwrap_or_else(|| -NOTEHEAD_HALF_WIDTH - 2.0 - info.width * LINE_GAP);
         children.push(
             div()
                 .absolute()
-                .left(px(if double { -26.0 } else { -18.0 }))
-                .top(px(if double { -8.0 } else { -9.0 }))
-                .line_height(px(14.0))
-                .text_size(px(if double { 12.0 } else { 14.0 }))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(label_color))
-                .child(acc)
+                .left(px(left))
+                .top(px(-BRAVURA_BASELINE))
+                .child(music_glyph(info.glyph, label_color))
                 .into_any(),
         );
     }
 
     if let Some(up) = stem_up {
         let (sx, sy, sh) = if up {
-            (5.5, -25.0, 25.0)
+            (6.3, -28.0, 26.0)
         } else {
-            (-7.0, 0.0, 25.0)
+            (-7.1, 2.0, 26.0)
         };
         children.push(
             div()
@@ -317,12 +370,9 @@ fn render_pitch(
     children.push(
         div()
             .absolute()
-            .left(px(-6.0))
-            .top(px(-4.5))
-            .w(px(12.0))
-            .h(px(9.0))
-            .rounded_full()
-            .bg(rgb(color))
+            .left(px(-NOTEHEAD_HALF_WIDTH))
+            .top(px(-BRAVURA_BASELINE))
+            .child(music_glyph(NOTEHEAD_BLACK_GLYPH, color))
             .into_any(),
     );
 
@@ -336,6 +386,62 @@ fn render_pitch(
         .into_any()
 }
 
+/// Lay out and render one bar's chord notes, staggering accidentals into
+/// separate columns when their glyphs would collide vertically.
+fn render_chord_pitches(bar: &StaffChord) -> Vec<AnyElement> {
+    let mut order: Vec<(usize, f32, f32)> = bar
+        .pitches
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pitch)| {
+            let info = accidental_info(&pitch.name)?;
+            let y = position_y(pitch.pos);
+            Some((i, y - info.top * LINE_GAP, y - info.bottom * LINE_GAP))
+        })
+        .collect();
+    order.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut columns: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut column_of: Vec<Option<usize>> = vec![None; bar.pitches.len()];
+    for (i, top, bottom) in order {
+        let mut col = 0;
+        loop {
+            while columns.len() <= col {
+                columns.push(Vec::new());
+            }
+            let clash = columns[col]
+                .iter()
+                .any(|(t, b)| !(bottom + 1.0 < *t || top - 1.0 > *b));
+            if !clash {
+                columns[col].push((top, bottom));
+                column_of[i] = Some(col);
+                break;
+            }
+            col += 1;
+        }
+    }
+
+    let mut column_widths: Vec<f32> = vec![0.0; columns.len()];
+    for (i, pitch) in bar.pitches.iter().enumerate() {
+        if let (Some(col), Some(info)) = (column_of[i], accidental_info(&pitch.name)) {
+            column_widths[col] = column_widths[col].max(info.width * LINE_GAP);
+        }
+    }
+
+    bar.pitches
+        .iter()
+        .enumerate()
+        .map(|(i, pitch)| {
+            let accidental_left = column_of[i].map(|col| {
+                let info = accidental_info(&pitch.name).unwrap();
+                let prior: f32 = column_widths.iter().take(col).map(|w| w + 2.0).sum();
+                -NOTEHEAD_HALF_WIDTH - 2.0 - prior - info.width * LINE_GAP
+            });
+            render_pitch(pitch, 0.44, bar.state, None, false, accidental_left)
+        })
+        .collect()
+}
+
 /// Render a full progression as stacked chords on a treble staff, one chord
 /// per bar, with chord symbols above and note names below.
 pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
@@ -346,11 +452,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
         .enumerate()
         .map(|(i, bar)| {
             let is_last = i + 1 == bar_count;
-            let notes: Vec<AnyElement> = bar
-                .pitches
-                .iter()
-                .map(|pitch| render_pitch(pitch, 0.44, bar.state, None, false))
-                .collect();
+            let notes: Vec<AnyElement> = render_chord_pitches(bar);
             let chord_stem: Option<AnyElement> = if bar.pitches.is_empty() {
                 None
             } else {
@@ -367,10 +469,10 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
                 let highest_pos = bar.pitches.iter().map(|p| p.pos).max().unwrap_or(0);
                 let stem_up = highest_pos <= MIDDLE_LINE_POS;
                 let (x, top, height) = if stem_up {
-                    let top = min_y - 26.0;
-                    (5.5, top, max_y - top)
+                    let top = min_y - 28.0;
+                    (6.3, top, max_y + 1.0 - top)
                 } else {
-                    (-7.0, min_y, max_y + 26.0 - min_y)
+                    (-7.1, min_y - 1.0, max_y + 28.0 - (min_y - 1.0))
                 };
                 Some(
                     div()
@@ -493,7 +595,7 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
         .map(|(i, note)| {
             let x = (i as f32 + 0.5) / count as f32;
             let stem_up = note.pitch.pos < MIDDLE_LINE_POS;
-            render_pitch(&note.pitch, x, note.state, Some(stem_up), true)
+            render_pitch(&note.pitch, x, note.state, Some(stem_up), true, None)
         })
         .collect();
 
@@ -510,7 +612,7 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
             div()
                 .absolute()
                 .left(relative(x))
-                .top(px(108.0))
+                .top(px(104.0))
                 .w(px(44.0))
                 .ml(px(-22.0))
                 .flex()
@@ -599,12 +701,12 @@ mod tests {
     }
 
     #[test]
-    fn accidentals_are_extracted() {
-        assert_eq!(accidental("Bb"), Some("♭"));
-        assert_eq!(accidental("G#"), Some("♯"));
-        assert_eq!(accidental("F##"), Some("♯♯"));
-        assert_eq!(accidental("Dbb"), Some("♭♭"));
-        assert_eq!(accidental("D"), None);
+    fn accidentals_map_to_smufl_glyphs() {
+        assert_eq!(accidental_info("Bb").unwrap().glyph, "\u{E260}");
+        assert_eq!(accidental_info("G#").unwrap().glyph, "\u{E262}");
+        assert_eq!(accidental_info("F##").unwrap().glyph, "\u{E263}");
+        assert_eq!(accidental_info("Dbb").unwrap().glyph, "\u{E264}");
+        assert!(accidental_info("D").is_none());
         assert_eq!(letter_index("Eb"), Some(2));
         assert_eq!(letter_index("F#"), Some(3));
     }

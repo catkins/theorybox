@@ -44,6 +44,7 @@ If you add a new clickable visual element that should be tested by real clicks, 
 
 - `gpui_platform` must keep the `font-kit` feature enabled. Without it macOS uses a no-op text system and every screenshot has zero text.
 - Keep `runtime_shaders` enabled; otherwise gpui's build script invokes `xcrun metal`, which isn't available with only Command Line Tools.
+- The staff uses the bundled Bravura-derived font via `staff::load_fonts`; the simulator calls it before opening the window. If notation glyphs render as tofu, check that font registration happened and that `TheoryBoxNotation.otf` includes the `m` mapping added by `scripts/prepare_notation_font.py`.
 - Requires Rust 1.100.1 (`mise.toml`) for gpui 0.3 macros.
 - The simulator is compiled only with `--features sim` on macOS. Normal `cargo run` launches the real app (no `--sim` handling).
 

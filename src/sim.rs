@@ -21,6 +21,7 @@ use crate::app::{Mode as AppMode, TheoryBox};
 use crate::ear_training::EarTraining;
 use crate::midi::{MidiEvent, MidiPortInfo};
 use crate::scales::ScalesTraining;
+use crate::staff;
 use crate::theme;
 use crate::theory::{self, Key};
 
@@ -52,6 +53,7 @@ impl Sim {
         std::fs::create_dir_all(out_dir)?;
         let platform = gpui_platform::current_platform(false);
         let mut cx = VisualTestAppContext::new(platform);
+        cx.update(|app| staff::load_fonts(app));
         let window = cx.open_offscreen_window(size(px(1200.0), px(860.0)), |_, cx| {
             cx.new(TheoryBox::new_sim)
         })?;

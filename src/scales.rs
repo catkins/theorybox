@@ -100,6 +100,15 @@ impl ScalesTraining {
         self.reset_state();
     }
 
+    /// Choose a specific root from the circle of fifths.
+    pub fn select_root(&mut self, root: u8, cx: &mut Context<Self>) {
+        if root % 12 == self.root {
+            return;
+        }
+        self.set_root(root);
+        cx.notify();
+    }
+
     pub fn new_root(&mut self, cx: &mut Context<Self>) {
         let mut root = self.root;
         while root == self.root {
@@ -291,16 +300,88 @@ impl ScalesTraining {
                     ),
             );
 
-        // ---- Root card ----
+        // ---- Root card: circle of fifths ----
         let new_root_entity = entity.clone();
+        let root_entity = entity.clone();
+        let root_pc = self.root;
         let scale_notes = self.note_names();
+        let mut circle_nodes: Vec<gpui::AnyElement> = Vec::with_capacity(12);
+        for (i, &pc) in theory::CIRCLE_OF_FIFTHS.iter().enumerate() {
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 12.0;
+            let node_size = 26.0_f32;
+            let left = 68.0 + 52.0 * angle.cos() - node_size / 2.0;
+            let top = 68.0 + 52.0 * angle.sin() - node_size / 2.0;
+            let selected = pc == root_pc;
+            let node_entity = root_entity.clone();
+            let text_color = if selected {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_SECONDARY
+            };
+            let natural = matches!(pc, 0 | 2 | 4 | 5 | 7 | 9 | 11);
+            let label: gpui::AnyElement = if natural {
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(text_color))
+                    .child(theory::SHARP_NAMES[pc as usize])
+                    .into_any()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.5))
+                    .line_height(px(9.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(text_color))
+                    .child(theory::SHARP_NAMES[pc as usize])
+                    .child(theory::FLAT_NAMES[pc as usize])
+                    .into_any()
+            };
+            circle_nodes.push(
+                div()
+                    .id(("circle-root", pc as usize))
+                    .debug_selector(move || format!("circle-root-{pc}"))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(node_size))
+                    .h(px(node_size))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::BORDER
+                    }))
+                    .bg(rgb(if selected {
+                        theme::ACCENT_SOFT
+                    } else {
+                        theme::SURFACE_RAISED
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                    .active(|s| s.opacity(0.85))
+                    .on_click(move |_, _, cx| {
+                        node_entity.update(cx, |scales, cx| scales.select_root(pc, cx));
+                    })
+                    .child(label)
+                    .into_any(),
+            );
+        }
+
         let root_card = div()
             .w(px(248.0))
             .flex_none()
             .flex()
             .flex_col()
             .gap_2()
-            .p_4()
+            .p_3()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -311,7 +392,7 @@ impl ScalesTraining {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(section_label("ROOT NOTE"))
+                    .child(section_label("CIRCLE OF FIFTHS"))
                     .child(
                         div()
                             .id("new-root")
@@ -337,25 +418,52 @@ impl ScalesTraining {
                     ),
             )
             .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::TEXT))
-                    .child(root_name.clone()),
-            )
-            .child(div().flex().flex_row().flex_wrap().gap_1().children(
-                scale_notes.into_iter().map(|note| {
+                div().flex().justify_center().w_full().child(
                     div()
-                        .px(px(6.0))
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(theme::SURFACE_RAISED))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme::TEXT_SECONDARY))
-                        .child(note)
-                }),
-            ));
+                        .relative()
+                        .w(px(136.0))
+                        .h(px(136.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(16.0))
+                                .top(px(16.0))
+                                .w(px(104.0))
+                                .h(px(104.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(theme::BORDER_STRONG))
+                                .bg(rgb(0x121720)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(0.0))
+                                .w(px(136.0))
+                                .h(px(136.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .text_xl()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(root_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child("ROOT"),
+                                ),
+                        )
+                        .children(circle_nodes),
+                ),
+            );
 
         // ---- Scale picker ----
         let scale_index = self.scale_index;
@@ -364,6 +472,7 @@ impl ScalesTraining {
             .min_w(px(0.0))
             .flex()
             .flex_col()
+            .justify_between()
             .gap_2()
             .p_4()
             .rounded_xl()
@@ -412,6 +521,19 @@ impl ScalesTraining {
                             });
                         })
                         .child(scale.name)
+                }),
+            ))
+            .child(div().flex().flex_row().flex_wrap().gap_1().children(
+                scale_notes.into_iter().map(|note| {
+                    div()
+                        .px(px(6.0))
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(theme::SURFACE_RAISED))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(note)
                 }),
             ))
             .child(
@@ -526,7 +648,7 @@ impl ScalesTraining {
             .flex()
             .flex_col()
             .gap_3()
-            .p_5()
+            .p_4()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -560,9 +682,9 @@ impl ScalesTraining {
         div()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap_4()
             .size_full()
-            .p(px(32.0))
+            .p(px(24.0))
             .child(header)
             .child(
                 div()

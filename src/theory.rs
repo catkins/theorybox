@@ -8,7 +8,7 @@ pub const FLAT_NAMES: [&str; 12] = [
 ];
 
 /// Tonic pitch classes whose major scale is spelled with flats.
-const FLAT_KEYS: [u8; 6] = [1, 3, 5, 6, 8, 10]; // Db, Eb, F, Gb, Ab, Bb
+const FLAT_KEYS: [u8; 5] = [1, 3, 5, 8, 10]; // Db, Eb, F, Ab, Bb (F# on the sharp side of the circle)
 
 /// Pick the sharp or flat spelling table for a tonic pitch class.
 fn spelling_for(tonic: u8) -> &'static [&'static str] {
@@ -47,6 +47,9 @@ impl Mode {
         }
     }
 }
+
+/// Circle-of-fifths order of the 12 roots, clockwise from C.
+pub const CIRCLE_OF_FIFTHS: [u8; 12] = [0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5];
 
 /// Diatonic letter names in order (C = 0 ... B = 6) and their natural pitch classes.
 const LETTER_NAMES: [&str; 7] = ["C", "D", "E", "F", "G", "A", "B"];
@@ -625,6 +628,24 @@ mod tests {
         assert_eq!(SCALES[0].pattern(), "W–W–H–W–W–W–H");
         assert_eq!(SCALES[1].pattern(), "W–H–W–W–H–W–W");
         assert_eq!(SCALES[7].pattern(), "W–H–W–W–H–A–H");
+    }
+
+    #[test]
+    fn circle_of_fifths_roots_are_consistent() {
+        let names: Vec<String> = CIRCLE_OF_FIFTHS
+            .iter()
+            .map(|pc| Key::major(*pc).name())
+            .collect();
+        assert_eq!(
+            names,
+            ["C", "G", "D", "A", "E", "B", "F#", "Db", "Ab", "Eb", "Bb", "F"]
+        );
+        for i in 0..12 {
+            assert_eq!(
+                (CIRCLE_OF_FIFTHS[i] + 7) % 12,
+                CIRCLE_OF_FIFTHS[(i + 1) % 12]
+            );
+        }
     }
 
     #[test]

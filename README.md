@@ -12,10 +12,10 @@ There's also a **Scales & Modes** module: choose a root and a scale, then play i
 - **Ear training mode** — 16 diatonic progressions (8 major, 8 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats).
   - Major: `ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`, `I–ii–IV–V`, `I–vi–ii–V`, `iii–vi–ii–V`.
   - Minor: `i–iv–V–i`, `i–VI–III–VII`, `i–VII–VI–VII`, `i–iv–VII–III`, `iiø–V–i`, `i–VI–iv–V`, `i–III–VII–iv`, `VI–VII–i`. Minor uses the natural minor scale with a harmonic-minor `V7` (and half-diminished `iiø7`).
-- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Play each degree in order from root to octave; the scale staff ticks off notes as you go (green done, blue current, grey upcoming), the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature using proper diatonic letters (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`, and extreme keys show double accidentals where theory requires them).
+- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Roots are picked from an interactive **circle of fifths** (click any of the 12 nodes, or use **↻ New root** / `N` for a random root). Play each degree in order from root to octave; the scale staff ticks off notes as you go (green done, blue current, grey upcoming), the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature using proper diatonic letters (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`, and extreme keys show double accidentals where theory requires them).
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
 - **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
-- **Staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notes are diatonically spelled per chord/scale degree, and done/current/upcoming states are color-coded on the stave.
+- **Engraved staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notation glyphs (clef, noteheads, accidentals) come from **Bravura**, the reference SMuFL engraving font (bundled under the SIL OFL), placed on the standard SMuFL em/staff-space grid with collision-avoiding accidental columns. Done/current/upcoming notes are color-coded on the stave.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
 - **Keyboard shortcuts** — `1`–`8` pick a progression in Ear Training, `M` toggles Major/Minor on the same tonic, `N` picks a new key; in Scales & Modes `1`–`9` pick a scale and `N` picks a new root. `⌘Q` quits.
@@ -44,6 +44,8 @@ scripts/bundle.sh       # builds dist/TheoryBox.app (release build + Info.plist 
 
 The icon is generated from code in `scripts/make_icon.swift`; regenerate assets with `scripts/make_icon.sh` (writes `assets/icon.png` and `assets/AppIcon.icns`).
 
+The staff uses Bravura (SIL OFL, see `assets/fonts/Bravura-OFL.txt`). gpui's font loader rejects fonts without an `m` glyph, so `scripts/prepare_notation_font.py` (run via `scripts/make_notation_font.sh`, needs `fonttools`) creates the renamed derivative `assets/fonts/TheoryBoxNotation.otf` with an `m` mapping added; the app loads that via `staff::load_fonts`.
+
 ## Controls
 
 | Action | How |
@@ -62,7 +64,7 @@ The icon is generated from code in `scripts/make_icon.swift`; regenerate assets 
 ## Testing & simulation
 
 ```sh
-cargo test                              # 40 unit tests: theory, MIDI parsing, ear-training, scales, staff voicing
+cargo test                              # 41 unit tests: theory, MIDI parsing, ear-training, scales, staff voicing
 scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
@@ -92,7 +94,8 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | `src/icon.rs` | Sets the Dock icon from the embedded PNG at runtime |
 | `src/theme.rs` | Shared color palette |
 | `src/sim.rs` | Offscreen E2E simulator + screenshot capture (`sim` feature only) |
-| `assets/` | App icon PNG + `.icns`; `scripts/make_icon.swift` regenerates them |
+| `assets/` | App icon PNG + `.icns`; `assets/fonts/` holds upstream `Bravura.otf`, its OFL license, and the renamed `TheoryBoxNotation.otf` derivative loaded by the app |
+| `scripts/` | `simulate.sh`, `bundle.sh`, `make_icon.sh`/`make_icon.swift`, `make_notation_font.sh`/`prepare_notation_font.py` |
 
 Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the ear-training entity.
 
