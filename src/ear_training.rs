@@ -10,7 +10,11 @@ use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton,
 
 use crate::midi::MidiEvent;
 use crate::theme;
-use crate::theory::{self, Chord, Key, PROGRESSIONS};
+use crate::theory::{self, Chord, Key, Mode};
+
+fn progressions_for(key: &Key) -> &'static [theory::Progression] {
+    theory::progressions_for(key.mode)
+}
 
 /// Unique pitch classes (0–11) of the notes currently held.
 fn held_pitch_classes(held: &[u8]) -> BTreeSet<u8> {
@@ -48,7 +52,7 @@ pub struct EarTraining {
 
 impl EarTraining {
     pub fn new() -> Self {
-        Self::with_key(Key::random())
+        Self::with_key(Key::random(Mode::Major))
     }
 
     pub fn with_key(key: Key) -> Self {
@@ -68,7 +72,7 @@ impl EarTraining {
     }
 
     fn chords_for(&self, key: &Key) -> Vec<Chord> {
-        PROGRESSIONS[self.progression_index]
+        progressions_for(key)[self.progression_index]
             .degrees
             .iter()
             .map(|d| theory::chord_in_key(key, *d))
@@ -78,7 +82,7 @@ impl EarTraining {
     fn prompt(&self) -> String {
         format!(
             "Play {} in {}.",
-            PROGRESSIONS[self.progression_index].name,
+            progressions_for(&self.key)[self.progression_index].name,
             self.key.label()
         )
     }
@@ -91,23 +95,64 @@ impl EarTraining {
         self.feedback = self.prompt();
     }
 
-    /// Set a specific key (used by tests and the simulator).
-    pub fn set_key(&mut self, tonic: u8) {
-        self.key = Key { tonic: tonic % 12 };
+    /// Set a specific key (used by tests and the simulator). Keeps the current
+    /// progression when staying in the same mode; when the mode changes, picks
+    /// a progression with the same scale degrees if one exists, else the first.
+    pub fn set_key(&mut self, key: Key) {
+        let old_degrees = progressions_for(&self.key)[self.progression_index].degrees;
+        let new_index = if key.mode == self.key.mode {
+            self.progression_index
+        } else {
+            theory::progressions_for(key.mode)
+                .iter()
+                .position(|p| p.degrees == old_degrees)
+                .unwrap_or(0)
+        };
+        self.key = key;
+        self.progression_index = new_index;
         let chords = self.chords_for(&self.key);
         self.chords = chords;
         self.reset_state();
     }
 
     pub fn new_key(&mut self, cx: &mut Context<Self>) {
-        let key = Key::random_other(self.key.tonic);
-        self.set_key(key.tonic);
+        let key = Key::random_other(&self.key);
+        self.set_key(key);
+        cx.notify();
+    }
+
+    /// Switch between major and minor while keeping the same tonic. Keeps the
+    /// progression if the new mode has one with matching degrees.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode == self.key.mode {
+            return;
+        }
+        let old_degrees = progressions_for(&self.key)[self.progression_index].degrees;
+        let new_index = theory::progressions_for(mode)
+            .iter()
+            .position(|p| p.degrees == old_degrees)
+            .unwrap_or(0);
+        self.key.mode = mode;
+        self.progression_index = new_index;
+        let chords = self.chords_for(&self.key);
+        self.chords = chords;
+        self.reset_state();
+    }
+
+    pub fn toggle_mode(&mut self, cx: &mut Context<Self>) {
+        self.set_mode(self.key.mode.other());
+        cx.notify();
+    }
+
+    pub fn select_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.set_mode(mode);
         cx.notify();
     }
 
     /// Select a progression by index (pure state update, no notify).
     pub fn set_progression(&mut self, index: usize) {
-        if index >= PROGRESSIONS.len() || index == self.progression_index {
+        let progressions = progressions_for(&self.key);
+        if index >= progressions.len() || index == self.progression_index {
             return;
         }
         self.progression_index = index;
@@ -173,7 +218,7 @@ impl EarTraining {
             self.solved = true;
             self.feedback = format!(
                 "Nice! You played {} in {}.",
-                PROGRESSIONS[self.progression_index].name,
+                progressions_for(&self.key)[self.progression_index].name,
                 self.key.label()
             );
         } else {
@@ -709,12 +754,12 @@ impl EarTraining {
         let new_key_entity = entity.clone();
         let scale_notes = key.scale_note_names();
         let key_card = div()
-            .w(px(264.0))
+            .w(px(248.0))
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_5()
+            .gap_2()
+            .p_4()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -757,6 +802,46 @@ impl EarTraining {
                     .text_color(rgb(theme::TEXT))
                     .child(key.label()),
             )
+            .child(div().flex().flex_row().gap_1().children(
+                [Mode::Major, Mode::Minor].into_iter().map(|mode| {
+                    let selected = mode == key.mode;
+                    let mode_entity = entity.clone();
+                    div()
+                        .id(("mode", if mode == Mode::Major { 0usize } else { 1usize }))
+                        .debug_selector(move || format!("mode-{}", mode.label().to_lowercase()))
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(if selected {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER
+                        }))
+                        .bg(rgb(if selected {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::SURFACE_RAISED
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                        .active(|s| s.opacity(0.85))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if selected {
+                            theme::ACCENT_BRIGHT
+                        } else {
+                            theme::TEXT_SECONDARY
+                        }))
+                        .on_click(move |_, _, cx| {
+                            mode_entity.update(cx, |ear, cx| ear.select_mode(mode, cx));
+                        })
+                        .child(mode.label())
+                }),
+            ))
             .child(div().flex().flex_row().flex_wrap().gap_1().children(
                 scale_notes.into_iter().map(|note| {
                     div()
@@ -773,13 +858,14 @@ impl EarTraining {
 
         // ---- Progression picker ----
         let progression_index = self.progression_index;
+        let progressions = theory::progressions_for(key.mode);
         let progression_card = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap_3()
-            .p_5()
+            .gap_2()
+            .p_4()
             .rounded_xl()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -790,15 +876,15 @@ impl EarTraining {
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap_2()
-                    .children(PROGRESSIONS.iter().enumerate().map(|(i, p)| {
+                    .gap_1()
+                    .children(progressions.iter().enumerate().map(|(i, p)| {
                         let selected = i == progression_index;
                         let pill_entity = entity.clone();
                         div()
                             .id(("progression", i))
                             .debug_selector(move || format!("progression-{i}"))
-                            .px_3()
-                            .py_2()
+                            .px_2()
+                            .py_1()
                             .rounded_md()
                             .border_1()
                             .border_color(rgb(if selected {
@@ -814,7 +900,7 @@ impl EarTraining {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
                             .active(|s| s.opacity(0.85))
-                            .text_sm()
+                            .text_size(px(13.0))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -997,11 +1083,11 @@ mod tests {
     use crate::theory::Key;
 
     fn bb_major() -> Key {
-        Key { tonic: 10 }
+        Key::major(10)
     }
 
     fn c_maj7() -> Chord {
-        theory::chord_in_key(&Key { tonic: 0 }, 0) // C E G B
+        theory::chord_in_key(&Key::major(0), 0) // C E G B
     }
 
     #[test]
@@ -1124,19 +1210,77 @@ mod tests {
 
     #[test]
     fn every_progression_is_valid_in_every_key() {
-        for tonic in 0..12u8 {
-            let key = Key { tonic };
-            for (i, progression) in PROGRESSIONS.iter().enumerate() {
-                let mut ear = EarTraining::with_key(key);
-                ear.set_progression(i);
-                assert_eq!(ear.chords().len(), progression.degrees.len());
-                for chord in ear.chords() {
-                    assert_eq!(chord.pcs.len(), 4);
-                    assert_eq!(chord.note_names.len(), 4);
-                    assert!(!chord.roman.is_empty());
+        for mode in [Mode::Major, Mode::Minor] {
+            let progressions = theory::progressions_for(mode);
+            for tonic in 0..12u8 {
+                let key = Key { tonic, mode };
+                for (i, progression) in progressions.iter().enumerate() {
+                    let mut ear = EarTraining::with_key(key);
+                    ear.set_progression(i);
+                    assert_eq!(ear.chords().len(), progression.degrees.len());
+                    for chord in ear.chords() {
+                        assert_eq!(chord.pcs.len(), 4);
+                        assert_eq!(chord.note_names.len(), 4);
+                        assert!(!chord.roman.is_empty());
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_minor_progression_detects_minor_chords() {
+        let mut ear = EarTraining::with_key(Key::minor(9)); // A minor, i – iv – V – i
+        assert_eq!(ear.key().label(), "A minor");
+        let names: Vec<_> = ear.chords().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Am7", "Dm7", "E7", "Am7"]);
+        let romans: Vec<_> = ear.chords().iter().map(|c| c.roman.as_str()).collect();
+        assert_eq!(romans, ["i", "iv", "V", "i"]);
+
+        // Play Am7: A C E G.
+        for note in [57u8, 60, 64, 67] {
+            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
+        }
+        assert_eq!(ear.detected(), 1);
+        assert_eq!(ear.feedback(), "i Am7 ✓");
+
+        // Release and check the V7 hint includes the harmonic-minor G#.
+        for note in [57u8, 60, 64, 67] {
+            ear.handle_event(MidiEvent::NoteOff { note });
+        }
+        for note in [50u8, 53, 57, 60] {
+            // D F A C = Dm7 (iv)
+            ear.handle_event(MidiEvent::NoteOn { note, velocity: 90 });
+        }
+        assert_eq!(ear.detected(), 2);
+        for note in [50u8, 53, 57, 60] {
+            ear.handle_event(MidiEvent::NoteOff { note });
+        }
+        assert_eq!(ear.live_hint(), "Next up: V E7 — E · G# · B · D");
+    }
+
+    #[test]
+    fn toggling_mode_keeps_tonic_and_matches_progression_degrees() {
+        let mut ear = EarTraining::with_key(bb_major());
+        // ii – V – I (degrees 1,4,0) has a minor counterpart: iiø – V – i.
+        ear.set_mode(Mode::Minor);
+        assert_eq!(ear.key().label(), "Bb minor");
+        assert_eq!(ear.progression_index(), 4);
+        assert_eq!(ear.chords()[0].roman, "iiø");
+        assert_eq!(ear.chords()[0].name, "Cm7b5");
+        assert_eq!(ear.chords()[1].name, "F7");
+        assert_eq!(ear.chords()[2].name, "Bbm7");
+        assert_eq!(ear.detected(), 0);
+
+        ear.set_mode(Mode::Major);
+        assert_eq!(ear.key().label(), "Bb major");
+        assert_eq!(ear.progression_index(), 0);
+        assert_eq!(ear.chords()[0].name, "Cm7");
+
+        // Same mode is a no-op.
+        ear.set_progression(3);
+        ear.set_mode(Mode::Major);
+        assert_eq!(ear.progression_index(), 3);
     }
 
     #[test]

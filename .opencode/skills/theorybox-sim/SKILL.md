@@ -15,7 +15,7 @@ scripts/simulate.sh        # full E2E offscreen run → screenshots in sim-out/
 cargo run --features sim -- --sim <out_dir>
 ```
 
-The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `10-midi-connected.png`). Inspect those images with the read/image tool to check visual changes.
+The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `10-minor-mode.png`, `11-minor-chord.png`, `12-midi-connected.png`). Inspect those images with the read/image tool to check visual changes.
 
 ## How the simulator works (src/sim.rs)
 
@@ -32,7 +32,7 @@ In `run()` in `src/sim.rs`:
 ```rust
 sim.update_ear(|ear, cx| ear.select_progression(2, cx)); // UI handler path
 sim.send_midi(MidiEvent::NoteOn { note: 60, velocity: 100 });
-sim.cx.simulate_keystrokes(sim.window, "3");             // keyboard shortcut
+sim.cx.simulate_keystrokes(sim.window, "3");             // keyboard shortcut ("m" toggles mode)
 sim.screenshot("11-my-new-state")?;
 sim.check(sim.ear_read(|ear| ear.detected() == 1), "detected first chord")?;
 ```

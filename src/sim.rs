@@ -21,6 +21,7 @@ use crate::app::TheoryBox;
 use crate::ear_training::EarTraining;
 use crate::midi::{MidiEvent, MidiPortInfo};
 use crate::theme;
+use crate::theory::{self, Key};
 
 pub fn requested_output_dir() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -191,7 +192,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
 
     // ---- 1. Start state: Bb major, ii – V – I ----
     sim.update_ear(|ear, _| {
-        ear.set_key(10); // Bb major
+        ear.set_key(Key::major(10)); // Bb major
         ear.set_progression(0); // ii – V – I
     });
     sim.check(
@@ -348,7 +349,41 @@ pub fn run(out_dir: &Path) -> Result<()> {
     )?;
     sim.screenshot("09-new-key")?;
 
-    // ---- 8. Sidebar with connected MIDI port (visual fixture state) ----
+    // ---- 8. Minor mode and minor progressions ----
+    let mode_before = sim.ear_read(|ear| ear.key().mode);
+    sim.cx.simulate_keystrokes(sim.window, "m");
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.ear_read(|ear| {
+            ear.key().mode == mode_before.other()
+                && ear.detected() == 0
+                && theory::progressions_for(ear.key().mode).len() >= 8
+        }),
+        "pressing 'm' switches mode, loads the minor progressions, and resets progress",
+    )?;
+    sim.screenshot("10-minor-mode")?;
+
+    // A minor, i – iv – V – i: check spelling, chord names, and detection.
+    sim.update_ear(|ear, _| {
+        ear.set_key(Key::minor(9));
+        ear.set_progression(0);
+    });
+    sim.check(
+        sim.ear_read(|ear| {
+            let names: Vec<_> = ear.chords().iter().map(|c| c.name.as_str()).collect();
+            ear.key().label() == "A minor" && names == ["Am7", "Dm7", "E7", "Am7"]
+        }),
+        "A minor i–iv–V–i spells Am7 Dm7 E7 Am7",
+    )?;
+    sim.play_chord(&[57, 60, 64, 67]); // A C E G
+    sim.check(
+        sim.ear_read(|ear| ear.detected() == 1 && ear.feedback() == "i Am7 ✓"),
+        "playing Am7 advances the minor progression",
+    )?;
+    sim.screenshot("11-minor-chord")?;
+    sim.release_chord(&[57, 60, 64, 67]);
+
+    // ---- 9. Sidebar with connected MIDI port (visual fixture state) ----
     sim.root.update(&mut sim.cx, |app, cx| {
         app.sim_set_ports(
             vec![
@@ -372,7 +407,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
         }),
         "sidebar shows connected MIDI ports",
     )?;
-    sim.screenshot("10-midi-connected")?;
+    sim.screenshot("12-midi-connected")?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

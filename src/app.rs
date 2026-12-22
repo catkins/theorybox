@@ -306,6 +306,9 @@ impl TheoryBox {
             "n" => {
                 self.ear_training.update(cx, |ear, cx| ear.new_key(cx));
             }
+            "m" => {
+                self.ear_training.update(cx, |ear, cx| ear.toggle_mode(cx));
+            }
             _ => {
                 if let Some(note) = Self::note_for_key(&key) {
                     self.ear_training.update(cx, |ear, cx| {
@@ -747,7 +750,7 @@ impl TheoryBox {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Play all four notes of each chord together. Keys: 1–5 progression · N new key · A–K notes."),
+                            .child("Play all four notes of each chord together. Keys: 1–5 progression · M minor/major · N new key · A–K notes."),
                     ),
             )
     }
