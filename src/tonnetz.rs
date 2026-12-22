@@ -396,10 +396,8 @@ fn chip_fits(center: (f32, f32)) -> bool {
         && center.1 <= LATTICE_H - 15.0
 }
 
-fn center_distance(center: (f32, f32)) -> f32 {
-    let dx = center.0 - LATTICE_W / 2.0;
-    let dy = center.1 - LATTICE_H / 2.0;
-    dx * dx + dy * dy
+fn edge_badge_fits(mid: (f32, f32)) -> bool {
+    mid.0 >= 11.0 && mid.0 <= LATTICE_W - 11.0 && mid.1 >= 11.0 && mid.1 <= LATTICE_H - 11.0
 }
 
 fn point_in_triangle(p: (f32, f32), vertices: [(f32, f32); 3]) -> bool {
@@ -420,57 +418,51 @@ impl TonnetzTrainer {
         let current = self.current;
         let selected_pcs = current.pcs();
         let triangles = lattice_triangles();
-        let primary_index = triangles
+        let transform_edges: Vec<TransformEdge> = triangles
             .iter()
-            .enumerate()
-            .filter(|(_, triangle)| triangle.triad == current)
-            .min_by(|(_, a), (_, b)| {
-                center_distance(a.center)
-                    .partial_cmp(&center_distance(b.center))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(index, _)| index);
-        let primary = primary_index.map(|index| triangles[index]);
-        let transform_edges: Vec<TransformEdge> = primary
-            .map(|triangle| {
-                Transform::ALL
-                    .into_iter()
-                    .filter_map(|transform| {
-                        let (ni, nj, nq) =
-                            neighbor_triangle(triangle.cell, triangle.triad.quality, transform);
-                        let neighbor = triangle_vertices_for(ni, nj, nq);
-                        let shared: Vec<(f32, f32)> = triangle
-                            .vertices
-                            .iter()
-                            .copied()
-                            .filter(|p| {
-                                neighbor
-                                    .iter()
-                                    .any(|q| (q.0 - p.0).abs() < 0.01 && (q.1 - p.1).abs() < 0.01)
-                            })
-                            .collect();
-                        if shared.len() != 2 {
-                            return None;
-                        }
-                        Some(TransformEdge {
-                            transform,
-                            edge: [shared[0], shared[1]],
-                            mid: (
-                                (shared[0].0 + shared[1].0) / 2.0,
-                                (shared[0].1 + shared[1].1) / 2.0,
-                            ),
+            .filter(|triangle| triangle.triad == current && chip_fits(triangle.center))
+            .flat_map(|triangle| {
+                let triangle = *triangle;
+                Transform::ALL.into_iter().filter_map(move |transform| {
+                    let (ni, nj, nq) =
+                        neighbor_triangle(triangle.cell, triangle.triad.quality, transform);
+                    let neighbor = triangle_vertices_for(ni, nj, nq);
+                    let shared: Vec<(f32, f32)> = triangle
+                        .vertices
+                        .iter()
+                        .copied()
+                        .filter(|p| {
+                            neighbor
+                                .iter()
+                                .any(|q| (q.0 - p.0).abs() < 0.01 && (q.1 - p.1).abs() < 0.01)
                         })
+                        .collect();
+                    if shared.len() != 2 {
+                        return None;
+                    }
+                    Some(TransformEdge {
+                        transform,
+                        edge: [shared[0], shared[1]],
+                        mid: (
+                            (shared[0].0 + shared[1].0) / 2.0,
+                            (shared[0].1 + shared[1].1) / 2.0,
+                        ),
                     })
-                    .collect()
+                })
             })
-            .unwrap_or_default();
+            .collect();
         let canvas_triangles = triangles.clone();
         let canvas_edges = transform_edges.clone();
         let click_triangles = triangles.clone();
-        let click_edges = transform_edges.clone();
+        let click_edges: Vec<TransformEdge> = transform_edges
+            .iter()
+            .copied()
+            .filter(|edge| edge_badge_fits(edge.mid))
+            .collect();
         let bounds_store = self.chart_bounds.clone();
         let canvas_bounds = self.chart_bounds.clone();
         let select_entity = entity.clone();
+        let button_entity = entity.clone();
 
         let chart = div()
             .relative()
@@ -532,24 +524,18 @@ impl TonnetzTrainer {
                                     window.paint_path(path, rgb(color));
                                 }
                             }
-                            // Edges.
-                            for (index, triangle) in canvas_triangles.iter().enumerate() {
-                                if Some(index) == primary_index {
+                            // Edges for non-selected triangles; selected copies
+                            // get their three P/L/R-colored edges below.
+                            for triangle in &canvas_triangles {
+                                if triangle.triad == current {
                                     continue;
                                 }
-                                let color = if triangle.triad == current {
-                                    match current.quality {
-                                        TriadQuality::Major => theme::ACCENT_BRIGHT,
-                                        TriadQuality::Minor => theme::TONNETZ_MINOR_TEXT,
-                                    }
-                                } else {
-                                    theme::TONNETZ_EDGE
-                                };
                                 if let Some(path) = triangle_outline(triangle, ox, oy) {
-                                    window.paint_path(path, rgb(color));
+                                    window.paint_path(path, rgb(theme::TONNETZ_EDGE));
                                 }
                             }
-                            // P/L/R transformation edges on the primary copy.
+                            // P/L/R transformation edges on every copy of the
+                            // current triad.
                             for transform_edge in &canvas_edges {
                                 let start = point(
                                     ox + px(transform_edge.edge[0].0),
@@ -645,11 +631,7 @@ impl TonnetzTrainer {
                         let selected = triad == current;
                         let is_major = triad.quality == TriadQuality::Major;
                         let (text, weight) = if selected {
-                            if is_major {
-                                (theme::TEXT, FontWeight::SEMIBOLD)
-                            } else {
-                                (0xfff1c9, FontWeight::SEMIBOLD)
-                            }
+                            (theme::TEXT, FontWeight::SEMIBOLD)
                         } else if is_major {
                             (theme::ACCENT_BRIGHT, FontWeight::MEDIUM)
                         } else {
@@ -668,43 +650,49 @@ impl TonnetzTrainer {
                             .child(triad.name())
                     }),
             )
-            // P / L / R badges on the current triangle's three edges.
+            // P / L / R badges on every visible copy's three edges.
             .children(
                 transform_edges
                     .iter()
                     .enumerate()
-                    .map(move |(index, edge)| {
+                    .filter_map(move |(index, edge)| {
+                        if !edge_badge_fits(edge.mid) {
+                            return None;
+                        }
                         let transform = edge.transform;
                         let color = transform_color(transform);
-                        let click_entity = entity.clone();
-                        let debug = format!("tonnetz-edge-{}", transform.label().to_lowercase());
-                        div()
-                            .id(("tonnetz-edge", index))
-                            .debug_selector(move || debug.clone())
-                            .absolute()
-                            .left(px(edge.mid.0 - 9.0))
-                            .top(px(edge.mid.1 - 9.0))
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(theme::BG))
-                            .border_1()
-                            .border_color(rgb(color))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                            .active(|s| s.opacity(0.85))
-                            .text_size(px(9.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(color))
-                            .on_click(move |_, _, cx| {
-                                click_entity.update(cx, |trainer, cx| {
-                                    trainer.apply_transform(transform, cx)
-                                });
-                            })
-                            .child(transform.letter())
+                        let click_entity = button_entity.clone();
+                        let debug =
+                            format!("tonnetz-edge-{index}-{}", transform.label().to_lowercase());
+                        Some(
+                            div()
+                                .id(("tonnetz-edge", index))
+                                .debug_selector(move || debug.clone())
+                                .absolute()
+                                .left(px(edge.mid.0 - 9.0))
+                                .top(px(edge.mid.1 - 9.0))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(theme::BG))
+                                .border_1()
+                                .border_color(rgb(color))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                .active(|s| s.opacity(0.85))
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(color))
+                                .on_click(move |_, _, cx| {
+                                    click_entity.update(cx, |trainer, cx| {
+                                        trainer.apply_transform(transform, cx)
+                                    });
+                                })
+                                .child(transform.letter()),
+                        )
                     }),
             );
 
@@ -838,7 +826,8 @@ impl TonnetzTrainer {
                                             .flex_row()
                                             .items_center()
                                             .gap_1()
-                                            .child(
+                                            .child({
+                                                let color = transform_color(transform);
                                                 div()
                                                     .w(px(18.0))
                                                     .h(px(18.0))
@@ -847,13 +836,13 @@ impl TonnetzTrainer {
                                                     .justify_center()
                                                     .rounded_sm()
                                                     .border_1()
-                                                    .border_color(rgb(theme::ACCENT))
-                                                    .bg(rgb(theme::ACCENT_SOFT))
+                                                    .border_color(rgb(color))
+                                                    .bg(rgb(theme::BG))
                                                     .text_size(px(9.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(theme::ACCENT_BRIGHT))
-                                                    .child(transform.letter()),
-                                            )
+                                                    .text_color(rgb(color))
+                                                    .child(transform.letter())
+                                            })
                                             .child(
                                                 div()
                                                     .text_size(px(10.0))

@@ -33,17 +33,17 @@ pub const DANGER: u32 = 0xf87171;
 pub const DANGER_DIM: u32 = 0x341c1e;
 
 // Tonnetz
-pub const TONNETZ_MAJOR_FILL: u32 = 0x131c31;
-pub const TONNETZ_MAJOR_SELECTED: u32 = 0x253a6b;
-pub const TONNETZ_MINOR_FILL: u32 = 0x231b16;
-pub const TONNETZ_MINOR_SELECTED: u32 = 0x553b16;
-pub const TONNETZ_MINOR_TEXT: u32 = 0xf6c56b;
-pub const TONNETZ_MINOR_SOFT: u32 = 0x2c2215;
-pub const TONNETZ_MINOR_BORDER: u32 = 0x6b5221;
+pub const TONNETZ_MAJOR_FILL: u32 = 0x15212f;
+pub const TONNETZ_MAJOR_SELECTED: u32 = 0x243a55;
+pub const TONNETZ_MINOR_FILL: u32 = 0x261c2e;
+pub const TONNETZ_MINOR_SELECTED: u32 = 0x42294f;
+pub const TONNETZ_MINOR_TEXT: u32 = 0xe7b5ed;
+pub const TONNETZ_MINOR_SOFT: u32 = 0x2d2038;
+pub const TONNETZ_MINOR_BORDER: u32 = 0x6b4a7d;
 pub const TONNETZ_EDGE: u32 = 0x2f3a50;
-pub const TONNETZ_P: u32 = 0x7dd3fc;
-pub const TONNETZ_L: u32 = 0x86efac;
-pub const TONNETZ_R: u32 = 0xf0a6ff;
+pub const TONNETZ_P: u32 = 0xf2c66d;
+pub const TONNETZ_L: u32 = 0x7dd6b4;
+pub const TONNETZ_R: u32 = 0xf297a0;
 
 // Oscilloscope
 pub const SCOPE_BG: u32 = 0x0a0f17;
