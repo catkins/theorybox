@@ -9,6 +9,7 @@ use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
+use crate::staff::{self, NoteState, StaffScaleNote};
 use crate::theme;
 use crate::theory::{self, Scale, SCALES};
 
@@ -52,7 +53,7 @@ impl ScalesTraining {
         theory::scale_root_name(self.root, self.scale())
     }
 
-    fn note_names(&self) -> Vec<&'static str> {
+    fn note_names(&self) -> Vec<String> {
         theory::scale_note_names(self.root, self.scale())
     }
 
@@ -60,14 +61,6 @@ impl ScalesTraining {
         theory::scale_pcs(self.root, self.scale())
             .into_iter()
             .collect()
-    }
-
-    fn step_note_name(&self, index: usize) -> String {
-        if index < 7 {
-            self.note_names()[index].to_string()
-        } else {
-            self.root_name()
-        }
     }
 
     /// The pitch class that must be played next, if the scale isn't finished.
@@ -79,7 +72,7 @@ impl ScalesTraining {
         }
     }
 
-    fn note_name_for_pc(&self, pc: u8) -> &'static str {
+    fn note_name_for_pc(&self, pc: u8) -> String {
         theory::spell_scale_pc(self.root, self.scale(), pc)
     }
 
@@ -233,78 +226,6 @@ impl ScalesTraining {
     }
 
     // ---- Rendering ----
-
-    fn render_step_card(&self, index: usize, note_name: &str) -> gpui::AnyElement {
-        let done = index < self.step;
-        let current = index == self.step && !self.solved;
-
-        let (border, bg, badge_bg, badge_fg, note_color) = if done {
-            (
-                theme::SUCCESS_BORDER,
-                theme::SUCCESS_DIM,
-                theme::SUCCESS,
-                0x0b1f13,
-                theme::SUCCESS_BRIGHT,
-            )
-        } else if current {
-            (
-                theme::ACCENT,
-                theme::ACCENT_DIM,
-                theme::ACCENT,
-                0x0b1126,
-                theme::TEXT,
-            )
-        } else {
-            (
-                theme::BORDER,
-                theme::SURFACE,
-                theme::SURFACE_HOVER,
-                theme::TEXT_MUTED,
-                theme::TEXT_SECONDARY,
-            )
-        };
-
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .p_3()
-            .min_h(px(108.0))
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(border))
-            .bg(rgb(bg))
-            .child(
-                div()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgb(badge_bg))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(badge_fg))
-                    .child(if done {
-                        "✓".to_string()
-                    } else {
-                        format!("{}", index + 1)
-                    }),
-            )
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(note_color))
-                    .child(note_name.to_string()),
-            )
-            .into_any()
-    }
 
     pub fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let root_name = self.root_name();
@@ -505,17 +426,26 @@ impl ScalesTraining {
                     )),
             );
 
-        // ---- Scale steps ----
-        let step_row =
-            div()
-                .flex()
-                .flex_row()
-                .items_stretch()
-                .gap_2()
-                .children((0..STEP_COUNT).map(|i| {
-                    let note_name = self.step_note_name(i);
-                    self.render_step_card(i, &note_name)
-                }));
+        // ---- Scale on the stave ----
+        let names = self.note_names();
+        let staff_notes: Vec<StaffScaleNote> = staff::voice_scale(&names)
+            .into_iter()
+            .enumerate()
+            .map(|(i, pitch)| {
+                let state = if i < self.step {
+                    NoteState::Done
+                } else if i == self.step && !self.solved {
+                    NoteState::Current
+                } else {
+                    NoteState::Todo
+                };
+                StaffScaleNote {
+                    name: pitch.name.clone(),
+                    pitch,
+                    state,
+                }
+            })
+            .collect();
 
         // ---- Feedback ----
         let hint = self.live_hint();
@@ -643,7 +573,7 @@ impl ScalesTraining {
                     .child(root_card)
                     .child(scale_card),
             )
-            .child(step_row)
+            .child(staff::render_scale_staff(&staff_notes))
             .child(feedback_panel)
             .child(div().flex_1())
             .child(piano_card)

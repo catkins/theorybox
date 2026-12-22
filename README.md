@@ -12,9 +12,10 @@ There's also a **Scales & Modes** module: choose a root and a scale, then play i
 - **Ear training mode** — 16 diatonic progressions (8 major, 8 minor) in all 12 major and 12 minor keys, with correctly spelled seventh chords (key signatures follow the relative major, e.g. D minor uses `Bb`, Bb minor uses flats).
   - Major: `ii–V–I`, `I–vi–IV–V`, `I–V–vi–IV`, `vi–IV–I–V`, `I–IV–V`, `I–ii–IV–V`, `I–vi–ii–V`, `iii–vi–ii–V`.
   - Minor: `i–iv–V–i`, `i–VI–III–VII`, `i–VII–VI–VII`, `i–iv–VII–III`, `iiø–V–i`, `i–VI–iv–V`, `i–III–VII–iv`, `VI–VII–i`. Minor uses the natural minor scale with a harmonic-minor `V7` (and half-diminished `iiø7`).
-- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Play each degree in order from root to octave; each degree card ticks off as you go, the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`).
+- **Scales & Modes** — nine scales in every root: Major, Natural Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, and Melodic Minor. Play each degree in order from root to octave; the scale staff ticks off notes as you go (green done, blue current, grey upcoming), the next note is dotted on the piano, wrong notes are explained, and the scale's whole/half/augmented-step pattern is shown. Note spelling follows each scale's parent major key signature using proper diatonic letters (e.g. C Dorian shows `Eb`/`Bb`, A harmonic minor shows `G#`, and extreme keys show double accidentals where theory requires them).
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
 - **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
+- **Staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notes are diatonically spelled per chord/scale degree, and done/current/upcoming states are color-coded on the stave.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
 - **Keyboard shortcuts** — `1`–`8` pick a progression in Ear Training, `M` toggles Major/Minor on the same tonic, `N` picks a new key; in Scales & Modes `1`–`9` pick a scale and `N` picks a new root. `⌘Q` quits.
@@ -61,7 +62,7 @@ The icon is generated from code in `scripts/make_icon.swift`; regenerate assets 
 ## Testing & simulation
 
 ```sh
-cargo test                              # 35 unit tests: theory, MIDI parsing, ear-training, scales
+cargo test                              # 40 unit tests: theory, MIDI parsing, ear-training, scales, staff voicing
 scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to sim-out/
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
@@ -71,7 +72,7 @@ The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real 
 - synthetic MIDI note-on/note-off events through the ear-training model,
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
 - computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, and Scales shortcuts `1`, `N`),
-- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, major/minor toggle, minor progression spelling/detection, wrong-note hints, scale note ordering, wrong scale note feedback, scale completion),
+- state assertions at every step (chord detection, hints, solved state, reset on progression/key change, major/minor toggle, minor progression spelling/detection, wrong-note hints, scale note ordering, wrong scale note feedback, scale completion, staff voicing ranges/ascending order),
 - real rendered PNG screenshots (`sim-out/01-start.png` … `15-scales-complete.png`, including `10-minor-mode.png`, `11-minor-chord.png`, `13-scales-start.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
@@ -85,6 +86,7 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | `src/ear_training.rs` | Ear-training state machine, chord matching/live hints, key/progression controls |
 | `src/scales.rs` | Scales & Modes state machine, scale picker/root controls, step cards |
 | `src/piano.rs` | Shared interactive two-octave on-screen piano |
+| `src/staff.rs` | Treble-staff notation: pitch placement, chord/scale voicing, accidentals, ledger lines, stems |
 | `src/theory.rs` | Keys, spellings, diatonic chords, progressions, scales/modes |
 | `src/midi.rs` | `midir` port enumeration/listening, pure MIDI byte parser, `nusb` USB MIDI scanning/hotplug |
 | `src/icon.rs` | Sets the Dock icon from the embedded PNG at runtime |
@@ -98,6 +100,6 @@ Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-
 
 - Progressions (8 major + 8 minor) and scales (9) are fixed built-in libraries; no custom progression editor yet.
 - Scale detection matches pitch classes in order (any octave) rather than enforcing a specific register.
-- Minor uses natural-minor scale notes with harmonic-minor `V7`; extreme keys (e.g. G# minor) may show enharmonic spellings instead of double sharps.
+- Minor uses natural-minor scale notes with harmonic-minor `V7`. Staff/chord/scale spelling is properly diatonic and may show double accidentals in extreme keys (e.g. `F##` in G# harmonic minor); the on-screen piano labels use a single-accidental lookup table.
 - The on-screen piano is silent — it's a visual/input fallback; pair with a MIDI keyboard or external synth for sound.
 - macOS only for now (gpui_platform Apple backend).

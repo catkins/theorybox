@@ -20,7 +20,7 @@ pub struct PianoState<'a> {
     /// Pitch classes considered valid; other held notes are flagged amber.
     pub valid_pcs: &'a BTreeSet<u8>,
     /// Spells a pitch class as a note name (respects key/scale spelling).
-    pub spell_pc: &'a dyn Fn(u8) -> &'static str,
+    pub spell_pc: &'a dyn Fn(u8) -> String,
     /// Whether held notes outside `valid_pcs` should be flagged as wrong.
     pub mark_wrong: bool,
 }
@@ -91,7 +91,7 @@ pub fn render_piano<T: 'static>(
         let label = if pc == 0 {
             format!("{note_name}{}", note / 12 - 1)
         } else {
-            note_name.to_string()
+            note_name
         };
 
         let down_entity = cx.entity();

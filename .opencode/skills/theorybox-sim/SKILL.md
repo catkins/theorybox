@@ -15,7 +15,7 @@ scripts/simulate.sh        # full E2E offscreen run → screenshots in sim-out/
 cargo run --features sim -- --sim <out_dir>
 ```
 
-The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `12-midi-connected.png`, `13-scales-start.png`, `14-scales-progress.png`, `15-scales-complete.png`). Inspect those images with the read/image tool to check visual changes.
+The simulator boots the real `TheoryBox` view in gpui's `VisualTestAppContext` (offscreen Metal rendering, deterministic scheduler), drives a session, asserts state at each step, and saves real rendered PNGs (`01-start.png`, `02-key-held.png`, …, `12-midi-connected.png`, `13-scales-start.png`, `14-scales-progress.png`, `15-scales-complete.png`); the chord and scale staves are visible in `01-start.png` and `13-scales-start.png`.. Inspect those images with the read/image tool to check visual changes.
 
 ## How the simulator works (src/sim.rs)
 

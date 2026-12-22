@@ -48,6 +48,55 @@ impl Mode {
     }
 }
 
+/// Diatonic letter names in order (C = 0 ... B = 6) and their natural pitch classes.
+const LETTER_NAMES: [&str; 7] = ["C", "D", "E", "F", "G", "A", "B"];
+const LETTER_PCS: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+/// Diatonic letter index of a note name (ignoring accidentals).
+pub(crate) fn note_letter(name: &str) -> Option<u8> {
+    match name.chars().next()? {
+        'C' => Some(0),
+        'D' => Some(1),
+        'E' => Some(2),
+        'F' => Some(3),
+        'G' => Some(4),
+        'A' => Some(5),
+        'B' => Some(6),
+        _ => None,
+    }
+}
+
+/// Spell a pitch class on a specific diatonic letter, adding `#`, `##`, `b`,
+/// or `bb` as needed (e.g. `spell_letter(B, 0)` -> `"B#"`, `spell_letter(E, 3)` -> `"Eb"`).
+pub(crate) fn spell_letter(letter: u8, pc: u8) -> String {
+    let idx = (letter % 7) as usize;
+    let name = LETTER_NAMES[idx];
+    let natural = LETTER_PCS[idx];
+    let diff = (pc % 12 + 12 - natural) % 12;
+    match diff {
+        0 => name.to_string(),
+        1 => format!("{name}#"),
+        2 => format!("{name}##"),
+        10 => format!("{name}bb"),
+        11 => format!("{name}b"),
+        _ => format!("{name}#"),
+    }
+}
+
+/// Spell a heptatonic scale degree-by-degree from a root name and intervals.
+fn spell_scale(root_name: &str, root_pc: u8, intervals: &[u8]) -> Vec<String> {
+    let start_letter = note_letter(root_name).unwrap_or(0);
+    intervals
+        .iter()
+        .enumerate()
+        .map(|(i, interval)| {
+            let pc = (root_pc % 12 + *interval) % 12;
+            let letter = (start_letter + i as u8) % 7;
+            spell_letter(letter, pc)
+        })
+        .collect()
+}
+
 /// A key, represented by its tonic pitch class (0 = C) and mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
@@ -124,12 +173,10 @@ impl Key {
         self.mode.scale_intervals().map(|i| (t + i) % 12)
     }
 
-    /// The seven scale degrees spelled for this key.
-    pub fn scale_note_names(&self) -> Vec<&'static str> {
-        self.scale_pcs()
-            .iter()
-            .map(|pc| self.spell_pc(*pc))
-            .collect()
+    /// The seven scale degrees spelled diatonically for this key.
+    pub fn scale_note_names(&self) -> Vec<String> {
+        let root_name = self.name();
+        spell_scale(&root_name, self.tonic % 12, &self.mode.scale_intervals())
     }
 }
 
@@ -176,17 +223,25 @@ pub struct Chord {
     pub note_names: Vec<String>,
 }
 
-/// Build the diatonic chord for a scale degree (0-based) in a key.
+/// Build the diatonic chord for a scale degree (0-based) in a key, spelling
+/// every chord tone on its own diatonic letter (e.g. `Bb D F A`, `C Eb G Bb`).
 pub fn chord_in_key(key: &Key, degree: usize) -> Chord {
     let scale = key.scale_pcs();
-    let root = scale[degree];
+    let root_pc = scale[degree];
     let (roman, quality, suffix) = degrees_for(key.mode)[degree];
-    let pcs: Vec<u8> = quality.iter().map(|i| (root + i) % 12).collect();
-    let names = spelling_for(key.spelling_tonic());
+    let pcs: Vec<u8> = quality.iter().map(|i| (root_pc + i) % 12).collect();
+    let key_letter = note_letter(&key.name()).unwrap_or(0);
+    let root_letter = (key_letter + degree as u8) % 7;
+    let root_name = spell_letter(root_letter, root_pc);
+    let note_names = pcs
+        .iter()
+        .enumerate()
+        .map(|(i, pc)| spell_letter((root_letter + i as u8 * 2) % 7, *pc))
+        .collect();
     Chord {
         roman: roman.to_string(),
-        name: format!("{}{}", names[root as usize], suffix),
-        note_names: pcs.iter().map(|p| names[*p as usize].to_string()).collect(),
+        name: format!("{root_name}{suffix}"),
+        note_names,
         pcs,
     }
 }
@@ -365,22 +420,26 @@ fn scale_spelling_key(root: u8, scale: &Scale) -> u8 {
     (root % 12 + scale.parent_offset) % 12
 }
 
-/// Spell a pitch class using the scale's parent major key signature.
-pub fn spell_scale_pc(root: u8, scale: &Scale, pc: u8) -> &'static str {
-    spelling_for(scale_spelling_key(root, scale))[(pc % 12) as usize]
-}
-
 /// Spelled root name for a scale (e.g. `"Db"` rather than `"C#"`).
 pub fn scale_root_name(root: u8, scale: &Scale) -> String {
-    spell_scale_pc(root, scale, root).to_string()
+    spelling_for(scale_spelling_key(root, scale))[(root % 12) as usize].to_string()
 }
 
-/// Spelled note names for the seven degrees of a scale.
-pub fn scale_note_names(root: u8, scale: &Scale) -> Vec<&'static str> {
-    scale_pcs(root, scale)
-        .iter()
-        .map(|pc| spell_scale_pc(root, scale, *pc))
-        .collect()
+/// Spelled note names for the seven degrees of a scale, one per diatonic letter
+/// (e.g. C Dorian -> C D Eb F G A Bb, G# harmonic minor -> G# A# B C# D# E F##).
+pub fn scale_note_names(root: u8, scale: &Scale) -> Vec<String> {
+    let root_name = scale_root_name(root, scale);
+    spell_scale(&root_name, root % 12, &scale.intervals)
+}
+
+/// Spell any pitch class in the context of a scale: scale tones use their proper
+/// degree spelling; other pitch classes fall back to the parent key signature.
+pub fn spell_scale_pc(root: u8, scale: &Scale, pc: u8) -> String {
+    let pc = pc % 12;
+    if let Some(i) = scale_pcs(root, scale).iter().position(|p| *p == pc) {
+        return scale_note_names(root, scale)[i].clone();
+    }
+    spelling_for(scale_spelling_key(root, scale))[pc as usize].to_string()
 }
 
 #[cfg(test)]

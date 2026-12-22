@@ -10,6 +10,7 @@ use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
+use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
 use crate::theory::{self, Chord, Key, Mode};
 
@@ -324,136 +325,6 @@ impl EarTraining {
 
     // ---- Rendering ----
 
-    fn render_chord_card(&self, index: usize, chord: &Chord) -> gpui::AnyElement {
-        let done = index < self.detected;
-        let current = index == self.detected && !self.solved;
-
-        let (border, bg, badge_bg, badge_fg, state_label, state_color, roman_color, name_color) =
-            if done {
-                (
-                    theme::SUCCESS_BORDER,
-                    theme::SUCCESS_DIM,
-                    theme::SUCCESS,
-                    0x0b1f13,
-                    "DONE",
-                    theme::SUCCESS_BRIGHT,
-                    theme::TEXT_SECONDARY,
-                    theme::TEXT_SECONDARY,
-                )
-            } else if current {
-                (
-                    theme::ACCENT,
-                    theme::ACCENT_DIM,
-                    theme::ACCENT,
-                    0x0b1126,
-                    "PLAY NOW",
-                    theme::ACCENT_BRIGHT,
-                    theme::TEXT,
-                    theme::ACCENT_BRIGHT,
-                )
-            } else {
-                (
-                    theme::BORDER,
-                    theme::SURFACE,
-                    theme::SURFACE_HOVER,
-                    theme::TEXT_MUTED,
-                    "UP NEXT",
-                    theme::TEXT_MUTED,
-                    theme::TEXT_SECONDARY,
-                    theme::TEXT_SECONDARY,
-                )
-            };
-
-        let chip_bg = if done {
-            theme::SURFACE
-        } else if current {
-            theme::ACCENT_SOFT
-        } else {
-            theme::SURFACE_RAISED
-        };
-        let chip_text = if done {
-            theme::TEXT_MUTED
-        } else if current {
-            theme::TEXT
-        } else {
-            theme::TEXT_SECONDARY
-        };
-
-        div()
-            .flex_1()
-            .min_w(px(148.0))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(border))
-            .bg(rgb(bg))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(badge_bg))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(badge_fg))
-                            .child(format!("{}", index + 1)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(state_color))
-                            .child(state_label),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(roman_color))
-                            .child(chord.roman.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(name_color))
-                            .child(chord.name.clone()),
-                    ),
-            )
-            .child(div().flex().flex_row().flex_wrap().gap_1().children(
-                chord.note_names.iter().map(|name| {
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(chip_bg))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(chip_text))
-                        .child(name.clone())
-                }),
-            ))
-            .into_any()
-    }
-
     pub fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let total = self.chords.len();
         let detected = self.detected;
@@ -697,25 +568,28 @@ impl EarTraining {
                     .child("Complete each chord in order. Dots on the keyboard mark the tones to play."),
             );
 
-        // ---- Chord progression ----
-        let chord_row = div().flex().flex_row().items_stretch().gap_3().children(
-            self.chords.iter().enumerate().flat_map(|(i, chord)| {
-                let mut items: Vec<gpui::AnyElement> = vec![self.render_chord_card(i, chord)];
-                if i + 1 < self.chords.len() {
-                    items.push(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .text_lg()
-                            .text_color(rgb(theme::TEXT_FAINT))
-                            .child("→")
-                            .into_any(),
-                    );
+        // ---- Progression on the stave ----
+        let staff_chords: Vec<StaffChord> = self
+            .chords
+            .iter()
+            .enumerate()
+            .map(|(i, chord)| {
+                let state = if i < self.detected {
+                    NoteState::Done
+                } else if i == self.detected && !self.solved {
+                    NoteState::Current
+                } else {
+                    NoteState::Todo
+                };
+                StaffChord {
+                    roman: chord.roman.clone(),
+                    name: chord.name.clone(),
+                    note_names: chord.note_names.clone(),
+                    pitches: staff::voice_chord(chord),
+                    state,
                 }
-                items
-            }),
-        );
+            })
+            .collect();
 
         // ---- Feedback panel ----
         let hint = self.live_hint();
@@ -795,7 +669,7 @@ impl EarTraining {
                 .unwrap_or_default()
         };
         let has_expected = self.expected().is_some();
-        let spell_pc = |pc: u8| key.spell_pc(pc);
+        let spell_pc = |pc: u8| key.spell_pc(pc).to_string();
         let piano_card = div()
             .flex()
             .flex_col()
@@ -847,7 +721,7 @@ impl EarTraining {
                     .child(key_card)
                     .child(progression_card),
             )
-            .child(chord_row)
+            .child(staff::render_progression_staff(&staff_chords))
             .child(feedback_panel)
             .child(piano_card)
     }

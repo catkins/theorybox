@@ -6,6 +6,7 @@ mod icon;
 mod midi;
 mod piano;
 mod scales;
+mod staff;
 mod theme;
 mod theory;
 
