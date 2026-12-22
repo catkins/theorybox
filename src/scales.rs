@@ -769,7 +769,9 @@ impl ScalesTraining {
             .flex_col()
             .gap_4()
             .size_full()
-            .p(px(24.0))
+            .px(px(24.0))
+            .pb(px(24.0))
+            .pt(px(14.0))
             .child(header)
             .child(
                 div()

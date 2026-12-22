@@ -1,21 +1,21 @@
 //! Tiny built-in synth so the app can play notes, chords, scales and
 //! progressions without any extra audio crates. Generates a mono 16-bit WAV
 //! and plays it through macOS `afplay` (silenced in test/simulator builds).
+//! The latest synthesized waveform is also published for the sidebar scope.
 
-#[cfg(any(test, not(feature = "sim")))]
 use std::f32::consts::TAU;
 #[cfg(not(any(test, feature = "sim")))]
 use std::path::PathBuf;
 #[cfg(not(any(test, feature = "sim")))]
 use std::process::{Child, Command};
-#[cfg(not(any(test, feature = "sim")))]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const SAMPLE_RATE: u32 = 44_100;
 
 /// A block of notes (MIDI numbers) that sound together. Blocks are played in
 /// sequence with `step_secs` between their start times.
-#[cfg(any(test, not(feature = "sim")))]
 pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 44_100;
     let step = step_secs.max(0.08);
     let tail = 0.35_f32;
     let total_secs = if blocks.is_empty() {
@@ -75,6 +75,68 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
     out
 }
 
+/// Waveform snapshot of the most recently synthesized sound.
+#[derive(Clone)]
+pub struct ScopeFrame {
+    pub samples: Arc<[f32]>,
+    pub sample_rate: u32,
+    pub started_at: Instant,
+    pub duration_secs: f32,
+}
+
+impl ScopeFrame {
+    pub fn progress(&self) -> f32 {
+        if self.duration_secs <= 0.0 {
+            return 1.0;
+        }
+        (self.started_at.elapsed().as_secs_f32() / self.duration_secs).clamp(0.0, 1.0)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.progress() < 1.0
+    }
+}
+
+static SCOPE: Mutex<Option<ScopeFrame>> = Mutex::new(None);
+
+fn publish_wav(wav: &[u8]) {
+    if wav.len() <= 44 {
+        return;
+    }
+    let samples: Vec<f32> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|bytes| i16::from_le_bytes(*bytes) as f32 / 32768.0)
+        .collect();
+    if samples.is_empty() {
+        return;
+    }
+    let duration_secs = samples.len() as f32 / SAMPLE_RATE as f32;
+    if let Ok(mut slot) = SCOPE.lock() {
+        *slot = Some(ScopeFrame {
+            samples: Arc::from(samples.into_boxed_slice()),
+            sample_rate: SAMPLE_RATE,
+            started_at: Instant::now(),
+            duration_secs,
+        });
+    }
+}
+
+/// Copy of the latest synthesized waveform and playback timing.
+pub fn scope_snapshot() -> Option<ScopeFrame> {
+    SCOPE.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Whether the latest synthesized sound is still playing.
+pub fn scope_animating() -> bool {
+    SCOPE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(ScopeFrame::is_active))
+        .unwrap_or(false)
+}
+
 #[cfg(feature = "sim")]
 static PLAY_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -126,13 +188,10 @@ fn prune_notes(players: &mut Vec<(Child, PathBuf)>) {
 /// Play a single note immediately without interrupting other notes. Used for
 /// the on-screen piano and computer keyboard so they sound like an instrument.
 pub fn play_note(note: u8) {
-    #[cfg(any(test, feature = "sim"))]
-    {
-        let _ = note;
-    }
+    let wav = synth_wav(&[vec![note]], 0.85);
+    publish_wav(&wav);
     #[cfg(not(any(test, feature = "sim")))]
     {
-        let wav = synth_wav(&[vec![note]], 0.85);
         let (_, path) = temp_wav_path("note");
         if std::fs::write(&path, wav).is_err() {
             return;
@@ -152,16 +211,13 @@ pub fn play_note(note: u8) {
 pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
     #[cfg(feature = "sim")]
     PLAY_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(any(test, feature = "sim"))]
-    {
-        let _ = (blocks, step_secs);
+    if blocks.is_empty() {
+        return;
     }
+    let wav = synth_wav(blocks, step_secs);
+    publish_wav(&wav);
     #[cfg(not(any(test, feature = "sim")))]
     {
-        if blocks.is_empty() {
-            return;
-        }
-        let wav = synth_wav(blocks, step_secs);
         let (_, path) = temp_wav_path("clip");
         if std::fs::write(&path, wav).is_err() {
             return;

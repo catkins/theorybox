@@ -32,6 +32,11 @@ pub const WARNING: u32 = 0xfbbf24;
 pub const DANGER: u32 = 0xf87171;
 pub const DANGER_DIM: u32 = 0x341c1e;
 
+// Oscilloscope
+pub const SCOPE_BG: u32 = 0x0a0f17;
+pub const SCOPE_GRID: u32 = 0x222c3c;
+pub const SCOPE_TRACE: u32 = 0x7dd3fc;
+
 // Piano
 pub const PIANO_WHITE: u32 = 0xe8ecf4;
 pub const PIANO_WHITE_HOVER: u32 = 0xf5f8ff;

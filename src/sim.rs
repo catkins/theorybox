@@ -729,13 +729,21 @@ pub fn run(out_dir: &Path) -> Result<()> {
         sim.intervals_read(|t| t.solved() && t.feedback() == "Major 3rd above C ✓"),
         "playing C and E solves a Major 3rd above C",
     )?;
-    sim.screenshot("18-intervals")?;
     let plays_before = crate::audio::test_play_requests();
     sim.cx.simulate_keystrokes(sim.window, "r");
     sim.check(
         crate::audio::test_play_requests() == plays_before + 1,
         "pressing 'r' in Intervals triggers Hear interval",
     )?;
+    sim.check(
+        crate::audio::scope_snapshot()
+            .map(|f| f.samples.len() > 1000 && f.duration_secs > 0.5)
+            .unwrap_or(false),
+        "Hear interval publishes the synthesized waveform to the scope",
+    )?;
+    // Let the waveform advance into its sustained portion for the screenshot.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    sim.screenshot("18-intervals")?;
 
     // ---- 14. Roman Numerals ----
     sim.root.update(&mut sim.cx, |app, cx| {

@@ -4,8 +4,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent,
-    MouseButton, Render, Window,
+    canvas, div, point, prelude::*, px, rgb, Context, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, KeyUpEvent, MouseButton, PathBuilder, Render, Window,
 };
 
 use crate::chord_builder::ChordBuilder;
@@ -115,6 +115,7 @@ impl TheoryBox {
             Self::spawn_usb_watcher(cx);
             Self::spawn_port_poller(cx);
             Self::spawn_midi_drain(cx);
+            Self::spawn_scope_ticker(cx);
         }
 
         Self {
@@ -242,6 +243,23 @@ impl TheoryBox {
                     .update(cx, |view, cx| view.handle_midi_event(event, cx));
             }
         }
+    }
+
+    fn spawn_scope_ticker(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut was_active = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let active = crate::audio::scope_animating();
+                if (active || was_active) && this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                was_active = active;
+            }
+        })
+        .detach();
     }
 
     fn spawn_midi_drain(cx: &mut Context<Self>) {
@@ -519,6 +537,121 @@ impl TheoryBox {
 
     // ---- Rendering ----
 
+    fn render_scope(&self) -> impl IntoElement {
+        let frame = crate::audio::scope_snapshot();
+        let active = frame.as_ref().map(|f| f.is_active()).unwrap_or(false);
+        let status_color = if active {
+            theme::SCOPE_TRACE
+        } else {
+            theme::TEXT_FAINT
+        };
+        let status_label = if active { "LIVE" } else { "IDLE" };
+        let trace_frame = frame;
+        let scope_surface = div()
+            .w_full()
+            .h(px(42.0))
+            .rounded_md()
+            .bg(rgb(theme::SCOPE_BG))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let left = bounds.origin.x + px(4.0);
+                        let right = bounds.origin.x + bounds.size.width - px(4.0);
+                        let mid = bounds.origin.y + bounds.size.height * 0.5;
+
+                        let mut grid = PathBuilder::stroke(px(1.0));
+                        grid.move_to(point(left, mid));
+                        grid.line_to(point(right, mid));
+                        if let Ok(path) = grid.build() {
+                            window.paint_path(path, rgb(theme::SCOPE_GRID));
+                        }
+
+                        let Some(frame) = trace_frame else {
+                            return;
+                        };
+                        if !frame.is_active() || frame.samples.len() < 2 {
+                            return;
+                        }
+                        let progress = frame.progress();
+                        let total = frame.samples.len();
+                        let span = (frame.sample_rate as usize / 85).clamp(128, 1024);
+                        let max_start = total.saturating_sub(span);
+                        let start = ((progress * total as f32) as usize).min(max_start);
+                        let end = (start + span).min(total);
+                        let slice = &frame.samples[start..end];
+                        if slice.len() < 2 {
+                            return;
+                        }
+
+                        let width_px = (right - left).as_f32().max(1.0);
+                        let steps = (width_px as usize).clamp(96, 320);
+                        let half_h = bounds.size.height.as_f32() * 0.44;
+                        let mut trace = PathBuilder::stroke(px(1.5));
+                        for i in 0..steps {
+                            let t = i as f32 / (steps - 1) as f32;
+                            let idx = (t * (slice.len() - 1) as f32).round() as usize;
+                            let sample = slice[idx];
+                            let x = left + px(t * width_px);
+                            let y = mid - px((sample * 1.7).clamp(-1.0, 1.0) * half_h);
+                            if i == 0 {
+                                trace.move_to(point(x, y));
+                            } else {
+                                trace.line_to(point(x, y));
+                            }
+                        }
+                        if let Ok(path) = trace.build() {
+                            window.paint_path(path, rgb(theme::SCOPE_TRACE));
+                        }
+                    },
+                )
+                .size_full(),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(theme::SURFACE))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(section_label("SYNTH SCOPE"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .rounded_full()
+                                    .bg(rgb(status_color)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(status_color))
+                                    .child(status_label),
+                            ),
+                    ),
+            )
+            .child(scope_surface)
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let listening_port = self.listening_port.clone();
         let status = if self.listening_port.is_some() {
@@ -704,21 +837,10 @@ impl TheoryBox {
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child("TheoryBox"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child("Music theory, hands on"),
-                            ),
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child("TheoryBox"),
                     ),
             )
             // Mode
@@ -957,6 +1079,7 @@ impl TheoryBox {
                     }),
             )
             .child(div().flex_1())
+            .child(self.render_scope())
             // Footer tip
             .child(
                 div()

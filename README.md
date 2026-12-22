@@ -23,13 +23,13 @@ There are now **seven modules** in the sidebar: **Chord Progressions**, **Scales
 - **Voice Leading** — connect 3- or 4-chord progressions (`ii–V–I`, `vi–ii–V–I`, `I–vi–ii–V`) so every voice moves at most **2 semitones** between chords. Chord tones are validated, voice matching is optimised over all pairings, and jumps/extra voices are explained.
 - **Scale degree finder** — inside Scales & Modes, a drill toggle asks for a random degree of the current scale/mode (“Find degree 5 of F# Major”) with no target dot on the keyboard; wrong notes identify which degree you actually played.
 - **Exact chord detection** — a chord is confirmed only when every chord tone is held and no foreign note is sounding. Leftover notes from the previous chord block detection until released; octave doublings and inversions are fine. Legato playing works because detection is re-evaluated on note release too.
-- **Built-in audio** — `src/audio.rs` synthesizes 16-bit WAV tones (additive sine partials with envelopes) and plays them through macOS `afplay`; no audio crates. Hear buttons, Ear Training clips, and every computer-keyboard or on-screen-piano note use it (notes can overlap for chords/arpeggios). Sound is silenced in unit tests/simulator builds (the simulator asserts quiz/audio-question state and clip requests).
+- **Built-in audio + synth scope** — `src/audio.rs` synthesizes 16-bit WAV tones (additive sine partials with envelopes) and plays them through macOS `afplay`; no audio crates. Hear buttons, Ear Training clips, and every computer-keyboard or on-screen-piano note use it (notes can overlap for chords/arpeggios). A live **Synth Scope** above the sidebar tip plots the latest synthesized waveform (actual scrolling samples of the WAV being played, with a LIVE/IDLE indicator) and animates at 30 fps while sound is active. Playback is silenced in unit tests/simulator builds (the simulator asserts quiz/audio-question state, clip requests, and scope publishing).
 - **Live guidance** — feedback shows the confirmed chord and the next target; the hint line tells you which chord tones are missing or which wrong notes to release. Expected tones are marked on the keyboard, held chord tones glow blue, and wrong held notes glow amber.
 - **Engraved staff notation** — the progression is rendered on a treble staff (one bar per chord, stacked chord tones with stems, accidentals, clef, chord symbols and note names) and the scale is rendered ascending from root to octave. Notation glyphs (clef, noteheads, accidentals) come from **Bravura**, the reference SMuFL engraving font (bundled under the SIL OFL), placed on the standard SMuFL em/staff-space grid with collision-avoiding accidental columns. Done/current/upcoming notes are color-coded on the stave.
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
 - **Keyboard shortcuts** — every action button shows its key: `R` hears/replays the current clip (Hear chord/interval/again), `I` toggles Chord Builder inversions, and `N` advances the exercise (new key/root/chord/interval/numeral/question/exercise, or Next degree in Scales' Degree finder). `1`–`8` pick a progression in Chord Progressions, `1`–`9` pick a scale in Scales & Modes, `1`–`3` pick a Voice Leading progression, and `1`–`4` answer an Ear Training multiple-choice question. `M` toggles Major/Minor on the same tonic. `A`–`;` play notes (with synth audio). `⌘Q` quits.
-- **Integrated window chrome** — no native titlebar strip and no extra header row: content starts at the top of the window, while the traffic lights sit directly over the sidebar brand row. That brand row is the drag handle and supports double-click titlebar actions.
+- **Integrated window chrome** — no native titlebar strip and no extra header row: content starts near the top of the window (14 px page top padding), while the traffic lights sit directly over the sidebar's compact TheoryBox brand row. That brand row is the drag handle and supports double-click titlebar actions.
 - **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
 
 ## Requirements
@@ -90,7 +90,7 @@ The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real 
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
 - computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, `R`, `I`, quiz number keys, and Scales shortcuts `1`, `N` including Degree finder),
 - interactions across all seven modules: scale-degree finder, chord builder target playback, intervals, Roman numeral solve + stave reveal, Ear Training choice scoring + playback sequence, voice-leading completion; plus circle-of-fifths key/root selection, mode switching, and all the earlier chord/scale assertions,
-- real rendered PNG screenshots (`sim-out/01-start.png` … `22-voice-leading.png`, covering every module: `16-scale-degree.png`, `17-chord-builder.png`, `18-intervals.png`, `19-roman-numerals.png`, `20-ear-training.png`, `21-ear-playback.png`, `22-voice-leading.png`).
+- real rendered PNG screenshots (`sim-out/01-start.png` … `22-voice-leading.png`, covering every module: `16-scale-degree.png`, `17-chord-builder.png`, `18-intervals.png` (with the scope waveform live), `19-roman-numerals.png`, `20-ear-training.png`, `21-ear-playback.png`, `22-voice-leading.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
 
@@ -107,18 +107,20 @@ It needs no visible window, screen-recording permission, or accessibility permis
 | `src/staff.rs` | Treble-staff notation: pitch placement, chord/scale voicing, accidentals, ledger lines, stems |
 | `src/theory.rs` | Keys, spellings, diatonic chords, progressions, scales/modes |
 | `src/midi.rs` | `midir` port enumeration/listening, pure MIDI byte parser, `nusb` USB MIDI scanning/hotplug |
+| `src/audio.rs` | Dependency-free WAV synth, `afplay` playback, polyphonic note players, and latest-waveform snapshot for the sidebar scope |
 | `src/icon.rs` | Sets the Dock icon from the embedded PNG at runtime |
 | `src/theme.rs` | Shared color palette |
 | `src/sim.rs` | Offscreen E2E simulator + screenshot capture (`sim` feature only) |
 | `assets/` | App icon PNG + `.icns`; `assets/fonts/` holds upstream `Bravura.otf`, its OFL license, and the renamed `TheoryBoxNotation.otf` derivative loaded by the app |
 | `scripts/` | `simulate.sh`, `bundle.sh`, `make_icon.sh`/`make_icon.swift`, `make_notation_font.sh`/`prepare_notation_font.py` |
 
-Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, and a 33 ms MIDI-event drain loop that forwards events into the active mode's trainer entity.
+Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-second MIDI port poller, a 33 ms MIDI-event drain loop that forwards events into the active mode's trainer entity, and a 33 ms scope ticker that repaints only while synthesized audio is active.
 
 ## Known limitations
 
 - Chord Progressions remains a guided *reading/playing* trainer (staff and note names visible); the **Ear Training** module is the aural counterpart, using synthesized tones rather than a sampled piano.
 - Audio output is macOS-only (`afplay`) and is deliberately silent in tests and the offscreen simulator.
+- The Synth Scope visualizes the app's own latest synthesized WAV (not system audio capture); it shows the most recent clip or note.
 - Progressions (8 major + 12 minor), scales (9), chord qualities (9) and quiz pools are fixed built-in libraries; no custom progression editor yet.
 - Computer/on-screen note audio uses fixed-length synthesized envelopes (not sampled piano, and not held until key-up); MIDI hardware uses its own sound. Shortcuts are not remappable yet.
 - Scale detection matches pitch classes in order (any octave) rather than enforcing a specific register.
