@@ -1,0 +1,349 @@
+//! Headless end-to-end simulator (built with `--features sim`).
+//!
+//! Boots the real `TheoryBox` view inside gpui's `VisualTestAppContext`
+//! (offscreen Metal rendering, deterministic scheduler), drives a full
+//! ear-training session with synthetic MIDI events and UI state changes,
+//! captures real rendered PNG screenshots, and asserts the app state at each
+//! step. Runs without a visible window or any accessibility permissions.
+//!
+//! Usage:
+//!   cargo run --features sim -- --sim [out_dir]
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, ensure, Result};
+use gpui::{
+    point, px, rgb, size, AnyWindowHandle, AppContext, Entity, Hsla, Modifiers, MouseButton,
+    Point, Pixels, VisualTestAppContext,
+};
+
+use crate::app::TheoryBox;
+use crate::ear_training::EarTraining;
+use crate::midi::{MidiEvent, MidiPortInfo};
+use crate::theme;
+
+pub fn requested_output_dir() -> Option<PathBuf> {
+    let mut args = std::env::args().skip(1);
+    let first = args.next()?;
+    if first != "--sim" {
+        return None;
+    }
+    Some(
+        args.next()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("sim-out")),
+    )
+}
+
+struct Sim {
+    cx: VisualTestAppContext,
+    window: AnyWindowHandle,
+    root: Entity<TheoryBox>,
+    ear: Entity<EarTraining>,
+    out_dir: PathBuf,
+    checks: usize,
+}
+
+impl Sim {
+    fn new(out_dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(out_dir)?;
+        let platform = gpui_platform::current_platform(false);
+        let mut cx = VisualTestAppContext::new(platform);
+        let window = cx.open_offscreen_window(size(px(1200.0), px(860.0)), |_, cx| {
+            cx.new(|cx| TheoryBox::new_sim(cx))
+        })?;
+        let root = window.root(&mut cx)?;
+        let ear = cx.update(|app| root.read(app).ear_training());
+        let handle: AnyWindowHandle = window.into();
+        cx.run_until_parked();
+        Ok(Self {
+            cx,
+            window: handle,
+            root,
+            ear,
+            out_dir: out_dir.to_path_buf(),
+            checks: 0,
+        })
+    }
+
+    fn check(&mut self, condition: bool, description: &str) -> Result<()> {
+        self.checks += 1;
+        if condition {
+            println!("  ✓ {description}");
+            Ok(())
+        } else {
+            Err(anyhow!("check failed: {description}"))
+        }
+    }
+
+    fn update_ear(&mut self, f: impl FnOnce(&mut EarTraining, &mut gpui::Context<EarTraining>)) {
+        self.ear.update(&mut self.cx, |ear, cx| {
+            f(ear, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn send_midi(&mut self, event: MidiEvent) {
+        self.update_ear(|ear, cx| ear.handle_midi_event(event, cx));
+    }
+
+    fn note_on(&mut self, note: u8) {
+        self.send_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        });
+    }
+
+    fn note_off(&mut self, note: u8) {
+        self.send_midi(MidiEvent::NoteOff { note });
+    }
+
+    fn play_chord(&mut self, notes: &[u8]) {
+        for &note in notes {
+            self.note_on(note);
+        }
+    }
+
+    fn release_chord(&mut self, notes: &[u8]) {
+        for &note in notes {
+            self.note_off(note);
+        }
+    }
+
+    fn ear_read<R>(&self, f: impl FnOnce(&EarTraining) -> R) -> R {
+        let ear = self.ear.clone();
+        self.cx.read(|app| f(ear.read(app)))
+    }
+
+    fn screenshot(&mut self, name: &str) -> Result<()> {
+        self.cx.run_until_parked();
+        let image = self.cx.capture_screenshot(self.window)?;
+        let path = self.out_dir.join(format!("{name}.png"));
+        image.save(&path)?;
+        println!("  📸 {}", path.display());
+        Ok(())
+    }
+
+    /// Locate the leftmost rendered quad with the given solid color that is at
+    /// least `min_w` × `min_h` logical pixels, and return its center. Used to
+    /// turn real painted piano keys into mouse click targets.
+    fn find_quad_center(&mut self, color: u32, min_w: f32, min_h: f32) -> Result<Point<Pixels>> {
+        let target = Hsla::from(rgb(color));
+        let (quads, scale) = self.cx.update_window(self.window, |_, window, _| {
+            (window.painted_quads(), window.scale_factor())
+        })?;
+        let mut matching: Vec<_> = quads
+            .into_iter()
+            .filter(|q| q.background.as_solid() == Some(target))
+            .filter(|q| {
+                q.bounds.size.width.0 as f32 / scale >= min_w
+                    && q.bounds.size.height.0 as f32 / scale >= min_h
+            })
+            .collect();
+        matching.sort_by(|a, b| {
+            a.bounds
+                .origin
+                .x
+                .0
+                .partial_cmp(&b.bounds.origin.x.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    a.bounds
+                        .origin
+                        .y
+                        .0
+                        .partial_cmp(&b.bounds.origin.y.0)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
+        let quad = matching
+            .first()
+            .ok_or_else(|| anyhow!("no painted quad found for color #{color:06x}"))?;
+        let x = (quad.bounds.origin.x.0 + quad.bounds.size.width.0 / 2.0) / scale;
+        let y = (quad.bounds.origin.y.0 + quad.bounds.size.height.0 / 2.0) / scale;
+        Ok(point(px(x), px(y)))
+    }
+
+    fn mouse_down(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_down(self.window, position, MouseButton::Left, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn mouse_up(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_up(self.window, position, MouseButton::Left, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+}
+
+pub fn run(out_dir: &Path) -> Result<()> {
+    println!("TheoryBox simulation → {}", out_dir.display());
+    let mut sim = Sim::new(out_dir)?;
+
+    // ---- 1. Start state: Bb major, ii – V – I ----
+    sim.update_ear(|ear, _| {
+        ear.set_key(10); // Bb major
+        ear.set_progression(0); // ii – V – I
+    });
+    sim.check(
+        sim.ear_read(|ear| ear.key().label()) == "Bb major",
+        "key is Bb major",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.chords().len() == 3 && ear.detected() == 0),
+        "ii–V–I loaded with 3 chords and nothing detected",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.live_hint()) == "Next up: ii Cm7 — C · Eb · G · Bb",
+        "hint prompts for the first chord tones",
+    )?;
+    sim.screenshot("01-start")?;
+
+    // ---- 2. Real mouse interaction with the on-screen piano ----
+    // Click-and-hold the first white key (C4).
+    let c4 = sim.find_quad_center(theme::PIANO_WHITE, 30.0, 100.0)?;
+    sim.mouse_down(c4);
+    sim.check(
+        sim.ear_read(|ear| ear.held() == [60]),
+        "mouse down on the C4 key holds MIDI note 60",
+    )?;
+    sim.screenshot("02-key-held")?;
+    sim.mouse_up(c4);
+    sim.check(
+        sim.ear_read(|ear| ear.held().is_empty()),
+        "mouse up on the C4 key releases the note",
+    )?;
+
+    // Click the first black key (Db4, a wrong note for Cm7).
+    let db4 = sim.find_quad_center(theme::PIANO_BLACK, 15.0, 50.0)?;
+    sim.mouse_down(db4);
+    sim.check(
+        sim.ear_read(|ear| ear.held() == [61]),
+        "mouse down on the Db4 key holds only MIDI note 61",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.live_hint()) == "Held Db — add C · Eb · G · Bb · release Db",
+        "wrong held note is called out in the live hint",
+    )?;
+    sim.screenshot("03-wrong-note")?;
+    sim.mouse_up(db4);
+    sim.check(
+        sim.ear_read(|ear| ear.held().is_empty()),
+        "releasing the black key clears held notes",
+    )?;
+
+    // ---- 3. Partial chord via MIDI: C Eb G held, missing Bb ----
+    sim.play_chord(&[60, 63, 67]);
+    sim.check(
+        sim.ear_read(|ear| ear.detected() == 0 && ear.held().len() == 3),
+        "partial chord does not advance",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.live_hint()) == "Held C · Eb · G — add Bb",
+        "live hint lists the missing chord tone",
+    )?;
+    sim.screenshot("04-partial-chord")?;
+
+    // ---- 3. Complete ii: Cm7 ----
+    sim.note_on(70); // Bb
+    sim.check(
+        sim.ear_read(|ear| ear.detected() == 1),
+        "completing Cm7 advances to chord 2",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.feedback().to_string()) == "ii Cm7 ✓",
+        "feedback confirms chord ii",
+    )?;
+    sim.screenshot("05-first-chord")?;
+
+    // ---- 4. Play V: F7 ----
+    sim.release_chord(&[60, 63, 67, 70]);
+    sim.check(
+        sim.ear_read(|ear| ear.detected() == 1 && ear.held().is_empty()),
+        "releasing notes clears held state without advancing",
+    )?;
+    sim.play_chord(&[65, 69, 72, 75]); // F A C Eb
+    sim.check(
+        sim.ear_read(|ear| ear.detected() == 2),
+        "playing F7 advances to chord 3",
+    )?;
+    sim.screenshot("06-second-chord")?;
+
+    // ---- 5. Play I: Bbmaj7 → solved ----
+    sim.release_chord(&[65, 69, 72, 75]);
+    sim.play_chord(&[58, 62, 65, 69]); // Bb D F A
+    sim.check(
+        sim.ear_read(|ear| ear.solved() && ear.detected() == 3),
+        "playing Bbmaj7 solves the progression",
+    )?;
+    sim.check(
+        sim.ear_read(|ear| ear.feedback().starts_with("Nice! You played ii – V – I")),
+        "solved feedback celebrates completion",
+    )?;
+    sim.screenshot("07-solved")?;
+
+    // ---- 6. Switch progression (resets progress) ----
+    sim.release_chord(&[58, 62, 65, 69]);
+    sim.update_ear(|ear, cx| ear.select_progression(2, cx));
+    sim.check(
+        sim.ear_read(|ear| {
+            ear.progression_index() == 2
+                && ear.chords().len() == 4
+                && ear.detected() == 0
+                && !ear.solved()
+                && ear.held().is_empty()
+        }),
+        "switching to I–V–vi–IV resets progress",
+    )?;
+    sim.screenshot("08-progression-switched")?;
+
+    // ---- 7. New key ----
+    let previous_key = sim.ear_read(|ear| ear.key());
+    sim.update_ear(|ear, cx| ear.new_key(cx));
+    let new_key = sim.ear_read(|ear| ear.key());
+    sim.check(
+        new_key != previous_key && sim.ear_read(|ear| ear.detected() == 0),
+        "new key picks a different key and resets progress",
+    )?;
+    sim.screenshot("09-new-key")?;
+
+    // ---- 8. Sidebar with connected MIDI port (visual fixture state) ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.sim_set_ports(
+            vec![
+                MidiPortInfo {
+                    id: "sim-port-1".into(),
+                    name: "Keystation 49 MK3".into(),
+                },
+                MidiPortInfo {
+                    id: "sim-port-2".into(),
+                    name: "TheoryBox Loopback".into(),
+                },
+            ],
+            Some("sim-port-2"),
+        );
+        cx.notify();
+    });
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.root
+            .read_with(&sim.cx, |app, _| {
+                app.sim_listening_port() == Some("sim-port-2") && app.sim_midi_ports().len() == 2
+            }),
+        "sidebar shows connected MIDI ports",
+    )?;
+    sim.screenshot("10-midi-connected")?;
+
+    ensure!(
+        sim.checks > 0,
+        "simulation should have performed checks"
+    );
+    println!(
+        "simulation OK — {} checks passed, screenshots in {}",
+        sim.checks,
+        sim.out_dir.display()
+    );
+    Ok(())
+}

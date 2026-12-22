@@ -3,18 +3,32 @@
 mod app;
 mod ear_training;
 mod midi;
+mod theme;
 mod theory;
 
+#[cfg(all(feature = "sim", target_os = "macos"))]
+mod sim;
+
 use gpui::{
-    actions, prelude::*, px, App, Application, Bounds, KeyBinding, WindowBounds, WindowOptions,
-    size,
+    actions, prelude::*, px, size, App, Bounds, KeyBinding, WindowBounds, WindowOptions,
 };
 
 actions!(theorybox, [Quit]);
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+    #[cfg(all(feature = "sim", target_os = "macos"))]
+    {
+        if let Some(out_dir) = sim::requested_output_dir() {
+            if let Err(err) = sim::run(&out_dir) {
+                eprintln!("simulation failed: {err:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+
+    gpui_platform::application().run(|cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1200.), px(860.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -22,14 +36,14 @@ fn main() {
             },
             |_, cx| cx.new(|cx| app::TheoryBox::new(cx)),
         )
-        .unwrap();
+        .detach_and_log_err(cx);
         cx.activate(true);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
 
         // Closing the last window quits the app (on macOS apps otherwise
         // keep running after the window closes).
-        let _quit_on_window_close = cx.on_window_closed(|cx| {
+        let _quit_on_window_close = cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
                 cx.quit();
             }

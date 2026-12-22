@@ -1,12 +1,15 @@
 //! Root view: device sidebar + mode content.
 
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, Context, Entity, Render};
-use mpsc::{Receiver, Sender};
+use gpui::{
+    div, prelude::*, px, rgb, Context, Entity, FontWeight, Render, Window,
+};
 
 use crate::ear_training::EarTraining;
-use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbMidiDevice};
+use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevice};
+use crate::theme;
 
 /// App modes. More will be added later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,171 +21,201 @@ pub struct TheoryBox {
     ear_training: Entity<EarTraining>,
     mode: Mode,
 
-    // Device state
+    // USB hardware state
     usb_devices: Vec<UsbMidiDevice>,
-    usb_status: String,
+    usb_error: Option<String>,
+
+    // MIDI port state
     midi_ports: Vec<MidiPortInfo>,
     listening_port: Option<String>,
+    midi_error: Option<String>,
 
     // MIDI plumbing
-    scanner: Scanner,
+    scanner: Option<Scanner>,
     tx: Sender<MidiEvent>,
-    rx: Option<Receiver<MidiEvent>>,
+    rx: Receiver<MidiEvent>,
     listener: Option<midi::Listener>,
     title_set: bool,
 }
 
 impl TheoryBox {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::build(cx, true)
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn new_sim(cx: &mut Context<Self>) -> Self {
+        Self::build(cx, false)
+    }
+
+    fn build(cx: &mut Context<Self>, hardware: bool) -> Self {
         let (tx, rx) = mpsc::channel();
-        let scanner = Scanner::new().expect("MIDI backend unavailable");
-        let this = cx.entity();
 
-        // Initial MIDI port scan.
-        let ports = scanner.ports();
-
+        let (scanner, midi_error) = if hardware {
+            match Scanner::new() {
+                Ok(scanner) => (Some(scanner), None),
+                Err(e) => (None, Some(format!("MIDI backend unavailable: {e}"))),
+            }
+        } else {
+            (None, None)
+        };
+        let midi_ports = scanner.as_ref().map(|s| s.ports()).unwrap_or_default();
         let ear_training = cx.new(|_| EarTraining::new());
 
-        // Background task: USB scan + hotplug watch.
-        cx.spawn(|_this, cx: &mut gpui::AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-            match midi::scan_usb_midi().await {
-                Ok(devices) => {
-                    cx.update_entity(&this, |this, cx| {
-                        this.usb_devices = devices;
-                        this.usb_status = format!("{} USB MIDI device(s) found", this.usb_devices.len());
-                        cx.notify();
-                    })
-                    .ok();
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    cx.update_entity(&this, |this, cx| {
-                        this.usb_status = format!("USB scan failed: {msg}");
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
-
-            // Then watch for hotplug events forever.
-            match nusb::watch_devices() {
-                Ok(mut stream) => {
-                    use futures::StreamExt;
-                    while let Some(event) = stream.next().await {
-                        if let Some(device) = midi::classify_hotplug(event) {
-                            cx.update_entity(&this, |this, cx| {
-                                if !this.usb_devices.contains(&device) {
-                                    this.usb_devices.push(device.clone());
-                                }
-                                this.usb_status =
-                                    format!("{} connected: {}", "🔌", device.name);
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    }
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    cx.update_entity(&this, |this, cx| {
-                        this.usb_status = format!("USB watch failed: {msg}");
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
-            }
-        })
-        .detach();
-
-        // Background task: poll MIDI ports (CoreMIDI has no cheap hotplug API
-        // via midir, so we just re-scan every 2s).
-        cx.spawn(|this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-            let mut last: Vec<MidiPortInfo> = this
-                .update(&mut cx, |this, _| this.midi_ports.clone())
-                .unwrap_or_default();
-            loop {
-                gpui::Timer::after(std::time::Duration::from_secs(2)).await;
-                let fresh: Vec<MidiPortInfo> = this
-                    .update(&mut cx, |this, _| this.scanner.ports())
-                    .unwrap_or_default();
-                if fresh != last {
-                    last = fresh.clone();
-                    this.update(&mut cx, |this, cx| {
-                        this.midi_ports = fresh.clone();
-                        // Drop the listener if its port vanished.
-                        if let Some(port) = &this.listening_port {
-                            if !fresh.iter().any(|p| &p.id == port) {
-                                this.listener = None;
-                                this.listening_port = None;
-                                this.rx = None;
-                            }
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
-            }
-        })
-        .detach();
-
-        // Background task: drain MIDI events into the ear-training model.
-        cx.spawn(|this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-            loop {
-                gpui::Timer::after(std::time::Duration::from_millis(33)).await;
-                if let Ok(events) = this.update(&mut cx, |this, _| -> Vec<MidiEvent> {
-                    this.rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default()
-                }) {
-                    for event in events {
-                        this.update(&mut cx, |this, cx| {
-                            this.ear_training
-                                .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
-                        })
-                        .ok();
-                    }
-                }
-            }
-            }
-        })
-        .detach();
+        if hardware {
+            Self::spawn_usb_watcher(cx);
+            Self::spawn_port_poller(cx);
+            Self::spawn_midi_drain(cx);
+        }
 
         Self {
             ear_training,
             mode: Mode::EarTraining,
-            usb_devices: vec![],
-            usb_status: "Scanning USB…".into(),
-            midi_ports: ports,
+            usb_devices: Vec::new(),
+            usb_error: None,
+            midi_ports,
             listening_port: None,
+            midi_error,
             scanner,
             tx,
-            rx: Some(rx),
+            rx,
             listener: None,
             title_set: false,
         }
     }
 
-    fn listen(&mut self, port_id: &str, cx: &mut Context<Self>) {
+    fn spawn_usb_watcher(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            match midi::scan_usb_midi().await {
+                Ok(devices) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.usb_devices = devices;
+                        this.usb_error = None;
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    let message = format!("USB scan failed: {e}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.usb_error = Some(message);
+                        cx.notify();
+                    });
+                }
+            }
+
+            match nusb::watch_devices() {
+                Ok(mut stream) => {
+                    use futures::StreamExt;
+                    while let Some(event) = stream.next().await {
+                        if let Some(change) = midi::classify_hotplug(event) {
+                            let _ = this.update(cx, |this, cx| {
+                                this.apply_usb_change(change);
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let message = format!("USB watch failed: {e}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.usb_error = Some(message);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn spawn_port_poller(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last = this
+                .update(cx, |this, _| this.midi_ports.clone())
+                .unwrap_or_default();
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let (fresh, alive) = this
+                    .update(cx, |this, _| (this.scan_ports(), true))
+                    .unwrap_or_else(|_| (Vec::new(), false));
+                if !alive {
+                    break;
+                }
+                if fresh != last {
+                    last = fresh.clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_port_list(fresh);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn spawn_midi_drain(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(33)).await;
+            let events: Vec<MidiEvent> = match this.update(cx, |this, _| {
+                this.rx.try_iter().collect::<Vec<_>>()
+            }) {
+                Ok(events) => events,
+                Err(_) => break,
+            };
+            for event in events {
+                let _ = this.update(cx, |this, cx| {
+                    this.ear_training
+                        .update(cx, |ear, cx| ear.handle_midi_event(event, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn scan_ports(&self) -> Vec<MidiPortInfo> {
+        self.scanner
+            .as_ref()
+            .map(|scanner| scanner.ports())
+            .unwrap_or_default()
+    }
+
+    fn apply_port_list(&mut self, fresh: Vec<MidiPortInfo>) {
+        self.midi_ports = fresh;
+        if let Some(port_id) = &self.listening_port {
+            if !self.midi_ports.iter().any(|p| &p.id == port_id) {
+                self.listener = None;
+                self.listening_port = None;
+                self.midi_error = Some("MIDI input disconnected".into());
+            }
+        }
+    }
+
+    fn apply_usb_change(&mut self, change: UsbChange) {
+        match change {
+            UsbChange::Connected(device) => {
+                if !self.usb_devices.iter().any(|d| d.id == device.id) {
+                    self.usb_devices.push(device);
+                }
+                self.usb_devices.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            UsbChange::Disconnected(id) => {
+                self.usb_devices.retain(|d| d.id != id);
+            }
+        }
+    }
+
+    fn toggle_listen(&mut self, port_id: &str, cx: &mut Context<Self>) {
+        if self.listening_port.as_deref() == Some(port_id) {
+            self.stop_listening(cx);
+            return;
+        }
         match midi::start_listener(port_id, self.tx.clone()) {
             Ok(listener) => {
-                let name = self
-                    .midi_ports
-                    .iter()
-                    .find(|p| p.id == port_id)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| port_id.to_string());
                 self.listener = Some(listener);
                 self.listening_port = Some(port_id.to_string());
-                self.usb_status = format!("Listening on {name}");
+                self.midi_error = None;
             }
             Err(e) => {
-                self.usb_status = format!("Listen failed: {e}");
+                self.midi_error = Some(format!("Couldn't open MIDI port: {e}"));
             }
         }
         cx.notify();
@@ -191,11 +224,48 @@ impl TheoryBox {
     fn stop_listening(&mut self, cx: &mut Context<Self>) {
         self.listener = None;
         self.listening_port = None;
-        self.usb_status = "Not listening".into();
+        self.midi_error = None;
         cx.notify();
     }
 
+    #[cfg(feature = "sim")]
+    pub fn ear_training(&self) -> Entity<EarTraining> {
+        self.ear_training.clone()
+    }
+
+    // ---- Simulator hooks (only compiled with the `sim` feature) ----
+
+    #[cfg(feature = "sim")]
+    pub fn sim_set_ports(&mut self, ports: Vec<MidiPortInfo>, listening: Option<&str>) {
+        self.midi_ports = ports;
+        self.listening_port = listening.map(str::to_string);
+        self.midi_error = None;
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn sim_listening_port(&self) -> Option<&str> {
+        self.listening_port.as_deref()
+    }
+
+    #[cfg(feature = "sim")]
+    pub fn sim_midi_ports(&self) -> &[MidiPortInfo] {
+        &self.midi_ports
+    }
+
+    // ---- Rendering ----
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let listening_port = self.listening_port.clone();
+        let status = if self.listening_port.is_some() {
+            ("Listening", theme::SUCCESS)
+        } else if self.midi_error.is_some() {
+            ("Attention", theme::WARNING)
+        } else if self.midi_ports.is_empty() {
+            ("No inputs", theme::TEXT_MUTED)
+        } else {
+            ("Ready", theme::ACCENT)
+        };
+
         let port_rows: Vec<_> = self
             .midi_ports
             .iter()
@@ -206,37 +276,231 @@ impl TheoryBox {
                 let port_id = port.id.clone();
                 div()
                     .id(("port", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        rgb(0x2c5d3a)
+                    .debug_selector(move || format!("port-{i}"))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
                     } else {
-                        rgb(0x2a2d32)
-                    })
-                    .hover(|this| this.bg(rgb(0x353940)))
+                        theme::BORDER
+                    }))
+                    .bg(rgb(if selected {
+                        theme::ACCENT_DIM
+                    } else {
+                        theme::SURFACE_RAISED
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                    .active(|s| s.opacity(0.9))
                     .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.listen(&port_id, cx));
+                        entity.update(cx, |this, cx| this.toggle_listen(&port_id, cx));
                     })
-                    .child(port.name.clone())
-                    .into_any()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(8.0))
+                                    .h(px(8.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(if selected {
+                                        theme::SUCCESS
+                                    } else {
+                                        theme::TEXT_FAINT
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(port.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(16.0))
+                            .text_size(px(11.0))
+                            .text_color(rgb(if selected {
+                                theme::ACCENT_BRIGHT
+                            } else {
+                                theme::TEXT_MUTED
+                            }))
+                            .child(if selected {
+                                "Active · click to stop"
+                            } else {
+                                "Click to listen"
+                            }),
+                    )
+            })
+            .collect();
+
+        let stop_entity = cx.entity();
+        let usb_rows: Vec<_> = self
+            .usb_devices
+            .iter()
+            .map(|device| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(theme::SURFACE_RAISED))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(theme::SUCCESS)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(device.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("{:04x}:{:04x}", device.vid, device.pid)),
+                            ),
+                    )
             })
             .collect();
 
         div()
+            .w(px(300.0))
+            .h_full()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
-            .w(px(260.))
-            .p_4()
-            .bg(rgb(0x1e2024))
+            .gap_5()
+            .p_5()
+            .bg(rgb(theme::SIDEBAR_BG))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            // Brand
             .child(
                 div()
-                    .text_lg()
-                    .text_color(rgb(0xffffff))
-                    .child("Devices"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(38.0))
+                            .h(px(38.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(rgb(theme::ACCENT_SOFT))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT))
+                            .text_lg()
+                            .text_color(rgb(theme::ACCENT_BRIGHT))
+                            .child("♪"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("TheoryBox"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("Music theory, hands on"),
+                            ),
+                    ),
             )
+            // Mode
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(section_label("MODE"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .child(
+                                div()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .bg(rgb(theme::ACCENT_SOFT))
+                                    .text_base()
+                                    .text_color(rgb(theme::ACCENT_BRIGHT))
+                                    .child("♫"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(self.mode_label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child("Chord progressions"),
+                                    ),
+                            ),
+                    ),
+            )
+            // MIDI input
             .child(
                 div()
                     .flex()
@@ -244,67 +508,171 @@ impl TheoryBox {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0x9a9a9a))
-                            .child("USB MIDI hardware"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(section_label("MIDI INPUT"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(rgb(status.1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(status.0),
+                                    ),
+                            ),
                     )
+                    .when_some(listening_port, |this, _| {
+                        let stop_entity = stop_entity.clone();
+                        this.child(
+                            div()
+                                .id("stop-listening")
+                                .debug_selector(|| "stop-listening".to_string())
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .py_2()
+                                .rounded_md()
+                                .bg(rgb(theme::DANGER_DIM))
+                                .border_1()
+                                .border_color(rgb(0x5a2a2c))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x452427)))
+                                .active(|s| s.opacity(0.85))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::DANGER))
+                                .on_click(move |_, _, cx| {
+                                    stop_entity.update(cx, |this, cx| this.stop_listening(cx));
+                                })
+                                .child("Stop listening"),
+                        )
+                    })
+                    .when(!self.midi_ports.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(port_rows),
+                        )
+                    })
+                    .when(self.midi_ports.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(theme::SURFACE_RAISED))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(theme::TEXT_SECONDARY))
+                                        .child("No MIDI inputs found"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child("Connect a keyboard, or use the on-screen piano."),
+                                ),
+                        )
+                    })
+                    .when_some(self.midi_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(theme::DANGER_DIM))
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme::DANGER))
+                                .child(error),
+                        )
+                    }),
+            )
+            // USB hardware
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(section_label("USB HARDWARE"))
+                    .when(!self.usb_devices.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(usb_rows),
+                        )
+                    })
                     .when(self.usb_devices.is_empty(), |this| {
                         this.child(
                             div()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(theme::SURFACE_RAISED))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
                                 .text_sm()
-                                .text_color(rgb(0x6a6d72))
-                                .child("none detected"),
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child("No USB MIDI devices detected"),
                         )
                     })
-                    .children(self.usb_devices.iter().map(|d| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x7fd78a))
-                            .child(format!("✓ {} ({:04x}:{:04x})", d.name, d.vid, d.pid))
-                            .into_any()
-                    })),
+                    .when_some(self.usb_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(rgb(theme::DANGER_DIM))
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme::DANGER))
+                                .child(error),
+                        )
+                    }),
             )
+            .child(div().flex_1())
+            // Footer tip
             .child(
                 div()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0x9a9a9a))
-                            .child("MIDI inputs (click to listen)"),
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("Tip"),
                     )
-                    .children(port_rows),
-            )
-            .when(self.listening_port.is_some(), |this| {
-                let entity = cx.entity();
-                this.child(
-                    div()
-                        .id("btn-stop")
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .bg(rgb(0x5d2c2c))
-                        .hover(|this| this.bg(rgb(0x7a3535)))
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |this, cx| this.stop_listening(cx));
-                        })
-                        .child("Stop listening"),
-                )
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0x8a8a8a))
-                    .child(self.usb_status.clone()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0x6a6d72))
-                    .child(format!("Mode: {}", self.mode_label())),
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Play all four notes of each chord together. Click the active port to disconnect."),
+                    ),
             )
     }
 
@@ -315,8 +683,16 @@ impl TheoryBox {
     }
 }
 
+fn section_label(text: &'static str) -> impl IntoElement {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme::TEXT_MUTED))
+        .child(text)
+}
+
 impl Render for TheoryBox {
-    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.title_set {
             window.set_window_title("TheoryBox");
             self.title_set = true;
@@ -325,13 +701,15 @@ impl Render for TheoryBox {
             .flex()
             .flex_row()
             .size_full()
-            .bg(rgb(0x24262b))
+            .bg(rgb(theme::BG))
             .child(self.render_sidebar(cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .size_full()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
                     .child(self.ear_training.clone()),
             )
     }

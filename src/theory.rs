@@ -1,7 +1,5 @@
 //! Music theory primitives: keys, scales, diatonic chords, progressions.
 
-use rand::Rng;
-
 pub const SHARP_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
@@ -21,8 +19,6 @@ fn spelling_for(tonic: u8) -> &'static [&'static str] {
     }
 }
 
-pub const NOTE_NAMES: [&str; 12] = SHARP_NAMES;
-
 /// A key, represented by its tonic pitch class (0 = C).
 /// Only major keys for now — minor keys are a later mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +29,17 @@ pub struct Key {
 impl Key {
     pub fn random() -> Self {
         Self {
-            tonic: rand::thread_rng().gen_range(0..12),
+            tonic: rand::random_range(0..12),
+        }
+    }
+
+    /// Pick a random key other than the one given.
+    pub fn random_other(previous_tonic: u8) -> Self {
+        loop {
+            let key = Self::random();
+            if key.tonic != previous_tonic % 12 {
+                return key;
+            }
         }
     }
 
@@ -41,10 +47,28 @@ impl Key {
         spelling_for(self.tonic)[(self.tonic % 12) as usize].to_string()
     }
 
+    /// Human-readable key name, e.g. `"Bb major"`.
+    pub fn label(&self) -> String {
+        format!("{} major", self.name())
+    }
+
+    /// Spell a pitch class according to this key (flats or sharps).
+    pub fn spell_pc(&self, pc: u8) -> &'static str {
+        spelling_for(self.tonic)[(pc % 12) as usize]
+    }
+
     /// Diatonic scale pitch classes (major: 0 2 4 5 7 9 11).
-    fn scale_pcs(&self) -> [u8; 7] {
+    pub fn scale_pcs(&self) -> [u8; 7] {
         let t = self.tonic % 12;
         [0, 2, 4, 5, 7, 9, 11].map(|i| (t + i) % 12)
+    }
+
+    /// The seven scale degrees spelled for this key.
+    pub fn scale_note_names(&self) -> Vec<&'static str> {
+        self.scale_pcs()
+            .iter()
+            .map(|pc| self.spell_pc(*pc))
+            .collect()
     }
 }
 
@@ -56,7 +80,7 @@ const DEGREES: [(&str, [u8; 4], &str); 7] = [
     ("IV", [0, 4, 7, 11], "maj7"),   // major seventh
     ("V", [0, 4, 7, 10], "7"),       // dominant seventh
     ("vi", [0, 3, 7, 10], "m7"),     // minor seventh
-    ("vii°", [0, 3, 6, 10], "m7b5"), // half-diminished
+    ("viiø", [0, 3, 6, 10], "m7b5"), // half-diminished
 ];
 
 /// A chord spelled within a key.
@@ -114,11 +138,6 @@ pub const PROGRESSIONS: &[Progression] = &[
     },
 ];
 
-/// Map a MIDI note number to a display name like "F3".
-pub fn note_name(note: u8) -> String {
-    format!("{}{}", NOTE_NAMES[(note % 12) as usize], note / 12 - 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +148,8 @@ mod tests {
         // ii = Cm7, V = F7, I = Bbmaj7.
         let key = Key { tonic: 10 };
         assert_eq!(key.name(), "Bb");
+        assert_eq!(key.label(), "Bb major");
+        assert_eq!(key.scale_note_names(), ["Bb", "C", "D", "Eb", "F", "G", "A"]);
         let ii = chord_in_key(&key, 1);
         let v = chord_in_key(&key, 4);
         let i = chord_in_key(&key, 0);
@@ -148,6 +169,23 @@ mod tests {
         assert_eq!(i.note_names, ["E", "G#", "B", "D#"]);
         let v = chord_in_key(&key, 4);
         assert_eq!(v.name, "B7");
+    }
+
+    #[test]
+    fn flat_keys_spell_notes_with_flats() {
+        let key = Key { tonic: 10 };
+        assert_eq!(key.spell_pc(10), "Bb");
+        assert_eq!(key.spell_pc(3), "Eb");
+        assert_eq!(key.spell_pc(1), "Db");
+    }
+
+    #[test]
+    fn random_other_avoids_previous_key() {
+        for _ in 0..100 {
+            let key = Key::random_other(10);
+            assert_ne!(key.tonic, 10);
+            assert!(key.tonic < 12);
+        }
     }
 
     #[test]
