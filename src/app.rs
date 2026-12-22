@@ -8,6 +8,7 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, MouseButton, PathBuilder, Render, Window,
 };
 
+use crate::audio::{self, Ring, Waveform};
 use crate::chord_builder::ChordBuilder;
 use crate::chords::ChordTrainer;
 use crate::ear_training::EarTraining;
@@ -537,8 +538,10 @@ impl TheoryBox {
 
     // ---- Rendering ----
 
-    fn render_scope(&self) -> impl IntoElement {
-        let frame = crate::audio::scope_snapshot();
+    fn render_scope(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = audio::scope_snapshot();
+        let synth = audio::settings();
+        let entity = cx.entity();
         let active = frame.as_ref().map(|f| f.is_active()).unwrap_or(false);
         let window = if active {
             frame.as_ref().and_then(|f| f.window())
@@ -635,7 +638,8 @@ impl TheoryBox {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .px_3()
+            .py_2()
             .rounded_lg()
             .bg(rgb(theme::SURFACE))
             .border_1()
@@ -670,9 +674,161 @@ impl TheoryBox {
                     ),
             )
             .child(scope_surface)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(scope_label("WAVE"))
+                            .child(div().flex().flex_row().items_center().gap_1().children(
+                                Waveform::ALL.into_iter().enumerate().map(|(i, wave)| {
+                                    let selected = synth.waveform == wave;
+                                    let entity = entity.clone();
+                                    div()
+                                        .id(("synth-wave", i))
+                                        .debug_selector(move || {
+                                            format!("synth-wave-{}", wave.label().to_lowercase())
+                                        })
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(if selected {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::BORDER
+                                        }))
+                                        .bg(rgb(if selected {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::SURFACE_RAISED
+                                        }))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                        .active(|s| s.opacity(0.85))
+                                        .text_size(px(9.0))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(if selected {
+                                            theme::ACCENT_BRIGHT
+                                        } else {
+                                            theme::TEXT_SECONDARY
+                                        }))
+                                        .on_click(move |_, _, cx| {
+                                            audio::set_waveform(wave);
+                                            entity.update(cx, |_, cx| cx.notify());
+                                        })
+                                        .child(wave.label())
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(scope_label("TONE"))
+                            .child(div().flex().flex_row().items_center().gap_1().children(
+                                (0..5u8).map(|step| {
+                                    let entity = entity.clone();
+                                    let filled = step <= synth.tone;
+                                    let current = step == synth.tone;
+                                    div()
+                                        .id(("synth-tone", step as usize))
+                                        .debug_selector(move || format!("synth-tone-{step}"))
+                                        .w(px(18.0))
+                                        .h(px(14.0))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(if filled {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::BORDER
+                                        }))
+                                        .bg(rgb(if current {
+                                            theme::ACCENT_BRIGHT
+                                        } else if filled {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::SURFACE_RAISED
+                                        }))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                        .active(|s| s.opacity(0.85))
+                                        .on_click(move |_, _, cx| {
+                                            audio::set_tone(step);
+                                            entity.update(cx, |_, cx| cx.notify());
+                                        })
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(scope_label("RING"))
+                            .child(div().flex().flex_row().items_center().gap_1().children(
+                                Ring::ALL.into_iter().enumerate().map(|(i, ring)| {
+                                    let selected = synth.ring == ring;
+                                    let entity = entity.clone();
+                                    div()
+                                        .id(("synth-ring", i))
+                                        .debug_selector(move || {
+                                            format!("synth-ring-{}", ring.label().to_lowercase())
+                                        })
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(rgb(if selected {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::BORDER
+                                        }))
+                                        .bg(rgb(if selected {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::SURFACE_RAISED
+                                        }))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                        .active(|s| s.opacity(0.85))
+                                        .text_size(px(9.0))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(if selected {
+                                            theme::ACCENT_BRIGHT
+                                        } else {
+                                            theme::TEXT_SECONDARY
+                                        }))
+                                        .on_click(move |_, _, cx| {
+                                            audio::set_ring(ring);
+                                            entity.update(cx, |_, cx| cx.notify());
+                                        })
+                                        .child(ring.label())
+                                }),
+                            )),
+                    ),
+            )
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scope = self.render_scope(cx);
         let listening_port = self.listening_port.clone();
         let status = if self.listening_port.is_some() {
             ("Listening", theme::SUCCESS)
@@ -814,7 +970,7 @@ impl TheoryBox {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .px_4()
             .pb_4()
             .pt(px(6.0))
@@ -1099,7 +1255,7 @@ impl TheoryBox {
                     }),
             )
             .child(div().flex_1())
-            .child(self.render_scope())
+            .child(scope)
             // Footer tip
             .child(
                 div()
@@ -1148,6 +1304,16 @@ impl TheoryBox {
                     ),
             )
     }
+}
+
+fn scope_label(text: &'static str) -> impl IntoElement {
+    div()
+        .w(px(34.0))
+        .flex_none()
+        .text_size(px(9.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme::TEXT_MUTED))
+        .child(text)
 }
 
 fn section_label(text: &'static str) -> impl IntoElement {

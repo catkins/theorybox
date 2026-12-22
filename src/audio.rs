@@ -15,11 +15,159 @@ const SAMPLE_RATE: u32 = 44_100;
 const TAIL_SECS: f32 = 0.35;
 const SCOPE_TIMEBASE_SECS: f32 = 0.012;
 
+/// Waveform family for the built-in synth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waveform {
+    Soft,
+    Bright,
+    Hollow,
+    Pure,
+}
+
+impl Waveform {
+    pub const ALL: [Waveform; 4] = [
+        Waveform::Soft,
+        Waveform::Bright,
+        Waveform::Hollow,
+        Waveform::Pure,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Waveform::Soft => "Soft",
+            Waveform::Bright => "Bright",
+            Waveform::Hollow => "Hollow",
+            Waveform::Pure => "Pure",
+        }
+    }
+
+    fn base_partials(self) -> &'static [f32] {
+        match self {
+            Waveform::Soft => &[1.0, 0.33, 0.12, 0.04],
+            Waveform::Bright => &[1.0, 0.50, 0.33, 0.25, 0.20, 0.16],
+            Waveform::Hollow => &[1.0, 0.0, 0.33, 0.0, 0.20, 0.0, 0.14],
+            Waveform::Pure => &[1.0],
+        }
+    }
+}
+
+/// How long notes ring before the release tail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ring {
+    Short,
+    Natural,
+    Long,
+}
+
+impl Ring {
+    pub const ALL: [Ring; 3] = [Ring::Short, Ring::Natural, Ring::Long];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ring::Short => "Short",
+            Ring::Natural => "Natural",
+            Ring::Long => "Long",
+        }
+    }
+
+    fn decay_rate(self) -> f32 {
+        match self {
+            Ring::Short => 5.2,
+            Ring::Natural => 2.6,
+            Ring::Long => 1.25,
+        }
+    }
+
+    fn note_step_secs(self) -> f32 {
+        match self {
+            Ring::Short => 0.55,
+            Ring::Natural => 0.85,
+            Ring::Long => 1.35,
+        }
+    }
+}
+
+/// Shared synth settings changed from the sidebar controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SynthSettings {
+    pub waveform: Waveform,
+    /// 0..=4 harmonic brightness steps.
+    pub tone: u8,
+    pub ring: Ring,
+}
+
+impl SynthSettings {
+    fn partials(&self) -> Vec<(f32, f32)> {
+        let tone = self.tone.min(4) as i32;
+        let brightness = 0.45 + tone as f32 * 0.275;
+        let mut partials = Vec::new();
+        for (index, base) in self.waveform.base_partials().iter().enumerate() {
+            if *base == 0.0 {
+                continue;
+            }
+            let amplitude = if index == 0 {
+                *base
+            } else {
+                *base * brightness.powi(index as i32)
+            };
+            if amplitude.abs() > 1e-5 {
+                partials.push(((index + 1) as f32, amplitude));
+            }
+        }
+        let norm = partials
+            .iter()
+            .map(|(_, amplitude)| amplitude * amplitude)
+            .sum::<f32>()
+            .sqrt()
+            .max(1.0);
+        for (_, amplitude) in &mut partials {
+            *amplitude /= norm;
+        }
+        partials
+    }
+}
+
+static SETTINGS: Mutex<SynthSettings> = Mutex::new(SynthSettings {
+    waveform: Waveform::Soft,
+    tone: 2,
+    ring: Ring::Natural,
+});
+
+pub fn settings() -> SynthSettings {
+    SETTINGS.lock().map(|s| *s).unwrap_or(SynthSettings {
+        waveform: Waveform::Soft,
+        tone: 2,
+        ring: Ring::Natural,
+    })
+}
+
+pub fn set_waveform(waveform: Waveform) {
+    if let Ok(mut current) = SETTINGS.lock() {
+        current.waveform = waveform;
+    }
+}
+
+pub fn set_tone(tone: u8) {
+    if let Ok(mut current) = SETTINGS.lock() {
+        current.tone = tone.min(4);
+    }
+}
+
+pub fn set_ring(ring: Ring) {
+    if let Ok(mut current) = SETTINGS.lock() {
+        current.ring = ring;
+    }
+}
+
 /// A block of notes (MIDI numbers) that sound together. Blocks are played in
 /// sequence with `step_secs` between their start times.
 pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
+    synth_wav_with_settings(blocks, step_secs, settings())
+}
+
+fn synth_wav_with_settings(blocks: &[Vec<u8>], step_secs: f32, settings: SynthSettings) -> Vec<u8> {
     let step = step_secs.max(0.08);
-    let tail = 0.35_f32;
+    let tail = TAIL_SECS;
     let total_secs = if blocks.is_empty() {
         0.0
     } else {
@@ -27,6 +175,8 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
     };
     let total_samples = (total_secs * SAMPLE_RATE as f32).ceil() as usize;
     let mut samples = vec![0.0_f32; total_samples];
+    let partials = settings.partials();
+    let decay_rate = settings.ring.decay_rate();
 
     for (b, notes) in blocks.iter().enumerate() {
         if notes.is_empty() {
@@ -46,10 +196,13 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
                 }
                 let t = n as f32 / SAMPLE_RATE as f32;
                 let attack = (t / 0.012).min(1.0);
-                let decay = (-2.6 * t / dur).exp();
+                let decay = (-decay_rate * t / dur).exp();
                 let release = ((dur - t) / 0.05).clamp(0.0, 1.0);
                 let phase = TAU * freq * t;
-                let wave = phase.sin() + 0.33 * (2.0 * phase).sin() + 0.12 * (3.0 * phase).sin();
+                let mut wave = 0.0_f32;
+                for &(harmonic, amplitude) in &partials {
+                    wave += amplitude * (phase * harmonic).sin();
+                }
                 samples[idx] += amp * attack * decay * release * wave;
             }
         }
@@ -187,6 +340,14 @@ impl ScopeFrame {
 
 static SCOPE: Mutex<Option<ScopeFrame>> = Mutex::new(None);
 
+struct NoteVoice {
+    midi: u8,
+    samples: Arc<[f32]>,
+    started_at: Instant,
+}
+
+static NOTE_VOICES: Mutex<Vec<NoteVoice>> = Mutex::new(Vec::new());
+
 fn block_notes(blocks: &[Vec<u8>], step_secs: f32) -> Vec<ScopeNote> {
     let step = step_secs.max(0.08);
     let dur_secs = step + TAIL_SECS;
@@ -203,16 +364,19 @@ fn block_notes(blocks: &[Vec<u8>], step_secs: f32) -> Vec<ScopeNote> {
     notes
 }
 
-fn publish_wav(wav: &[u8], notes: &[ScopeNote]) {
+fn decode_wav(wav: &[u8]) -> Vec<f32> {
     if wav.len() <= 44 {
-        return;
+        return Vec::new();
     }
-    let samples: Vec<f32> = wav[44..]
+    wav[44..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|bytes| i16::from_le_bytes(*bytes) as f32 / 32768.0)
-        .collect();
+        .collect()
+}
+
+fn set_scope(samples: Vec<f32>, notes: Vec<ScopeNote>, started_at: Instant) {
     if samples.is_empty() {
         return;
     }
@@ -221,10 +385,76 @@ fn publish_wav(wav: &[u8], notes: &[ScopeNote]) {
         *slot = Some(ScopeFrame {
             samples: Arc::from(samples.into_boxed_slice()),
             sample_rate: SAMPLE_RATE,
-            started_at: Instant::now(),
+            started_at,
             duration_secs,
-            notes: Arc::from(notes.to_vec().into_boxed_slice()),
+            notes: Arc::from(notes.into_boxed_slice()),
         });
+    }
+}
+
+fn publish_wav(wav: &[u8], notes: &[ScopeNote]) {
+    let samples = decode_wav(wav);
+    if samples.is_empty() {
+        return;
+    }
+    set_scope(samples, notes.to_vec(), Instant::now());
+}
+
+fn rebuild_note_scope(voices: &[NoteVoice]) {
+    let Some(earliest) = voices.iter().map(|v| v.started_at).min() else {
+        if let Ok(mut slot) = SCOPE.lock() {
+            *slot = None;
+        }
+        return;
+    };
+    let mut total_samples = 0usize;
+    let mut offsets = Vec::with_capacity(voices.len());
+    let mut notes = Vec::with_capacity(voices.len());
+    for voice in voices {
+        let offset_secs = voice.started_at.duration_since(earliest).as_secs_f32();
+        let offset_samples = (offset_secs * SAMPLE_RATE as f32).round() as usize;
+        total_samples = total_samples.max(offset_samples + voice.samples.len());
+        offsets.push(offset_samples);
+        notes.push(ScopeNote {
+            midi: voice.midi,
+            start_secs: offset_secs,
+            dur_secs: voice.samples.len() as f32 / SAMPLE_RATE as f32,
+        });
+    }
+    let mut mix = vec![0.0_f32; total_samples];
+    for (voice, offset) in voices.iter().zip(offsets) {
+        for (index, sample) in voice.samples.iter().enumerate() {
+            let target = offset + index;
+            if target >= mix.len() {
+                break;
+            }
+            mix[target] += *sample;
+        }
+    }
+    set_scope(mix, notes, earliest);
+}
+
+fn add_note_voice(midi: u8, samples: Vec<f32>, started_at: Instant) {
+    if samples.is_empty() {
+        return;
+    }
+    if let Ok(mut voices) = NOTE_VOICES.lock() {
+        voices.retain(|voice| {
+            voice.started_at.elapsed().as_secs_f32()
+                < voice.samples.len() as f32 / SAMPLE_RATE as f32
+        });
+        voices.push(NoteVoice {
+            midi,
+            samples: Arc::from(samples.into_boxed_slice()),
+            started_at,
+        });
+        rebuild_note_scope(&voices);
+    }
+}
+
+fn clear_note_voices() {
+    if let Ok(mut voices) = NOTE_VOICES.lock() {
+        voices.clear();
     }
 }
 
@@ -293,9 +523,12 @@ fn prune_notes(players: &mut Vec<(Child, PathBuf)>) {
 /// Play a single note immediately without interrupting other notes. Used for
 /// the on-screen piano and computer keyboard so they sound like an instrument.
 pub fn play_note(note: u8) {
+    let settings = settings();
+    let step_secs = settings.ring.note_step_secs();
     let blocks = [vec![note]];
-    let wav = synth_wav(&blocks, 0.85);
-    publish_wav(&wav, &block_notes(&blocks, 0.85));
+    let wav = synth_wav_with_settings(&blocks, step_secs, settings);
+    let samples = decode_wav(&wav);
+    add_note_voice(note, samples, Instant::now());
     #[cfg(not(any(test, feature = "sim")))]
     {
         let (_, path) = temp_wav_path("note");
@@ -320,6 +553,7 @@ pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
     if blocks.is_empty() {
         return;
     }
+    clear_note_voices();
     let wav = synth_wav(blocks, step_secs);
     publish_wav(&wav, &block_notes(blocks, step_secs));
     #[cfg(not(any(test, feature = "sim")))]
@@ -412,6 +646,62 @@ mod tests {
             (cycles - cycles.round()).abs() < 0.05,
             "window should advance by whole periods, got {cycles}"
         );
+    }
+
+    #[test]
+    fn synth_controls_change_generated_audio() {
+        let blocks = [vec![60u8]];
+        let base = SynthSettings {
+            waveform: Waveform::Soft,
+            tone: 2,
+            ring: Ring::Natural,
+        };
+        let soft = synth_wav_with_settings(&blocks, 0.4, base);
+        let bright = synth_wav_with_settings(
+            &blocks,
+            0.4,
+            SynthSettings {
+                waveform: Waveform::Bright,
+                ..base
+            },
+        );
+        let low_tone = synth_wav_with_settings(&blocks, 0.4, SynthSettings { tone: 0, ..base });
+        let high_tone = synth_wav_with_settings(&blocks, 0.4, SynthSettings { tone: 4, ..base });
+        let short = synth_wav_with_settings(
+            &blocks,
+            0.4,
+            SynthSettings {
+                ring: Ring::Short,
+                ..base
+            },
+        );
+        let long = synth_wav_with_settings(
+            &blocks,
+            0.4,
+            SynthSettings {
+                ring: Ring::Long,
+                ..base
+            },
+        );
+        assert_ne!(soft, bright);
+        assert_ne!(low_tone, high_tone);
+        assert_ne!(short, long);
+    }
+
+    #[test]
+    fn overlapping_note_voices_are_summed_in_scope() {
+        clear_note_voices();
+        add_note_voice(60, vec![0.25; 2000], Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        add_note_voice(64, vec![0.25; 2000], Instant::now());
+        let frame = scope_snapshot().expect("voice mix should publish a scope frame");
+        assert_eq!(frame.notes.len(), 2);
+        let peak = frame
+            .samples
+            .iter()
+            .fold(0.0_f32, |max, sample| max.max(sample.abs()));
+        assert!(peak > 0.45, "overlapping notes should sum, got peak {peak}");
+        clear_note_voices();
     }
 
     #[test]
