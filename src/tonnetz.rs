@@ -249,72 +249,148 @@ impl TonnetzTrainer {
 
 const CELL_W: f32 = 118.0;
 const CELL_H: f32 = 102.2;
-const PAD: f32 = 18.0;
-const LATTICE_W: f32 = 5.0 * CELL_W + 2.0 * PAD;
-const LATTICE_H: f32 = 4.0 * CELL_H + 2.0 * PAD;
+const LATTICE_W: f32 = 820.0;
+const LATTICE_H: f32 = 445.0;
+const X_OFFSET: f32 = 59.0;
+const Y_OFFSET: f32 = 20.0;
 
-fn vertex_pc(i: u8, j: u8) -> u8 {
-    (4 * i + 3 * j) % 12
+fn vertex_pc(i: i32, j: i32) -> u8 {
+    (4 * i + 3 * j).rem_euclid(12) as u8
 }
 
-fn vertex_pos(i: u8, j: u8) -> (f32, f32) {
+fn vertex_pos(i: i32, j: i32) -> (f32, f32) {
     (
-        PAD + 2.0 * CELL_W + i as f32 * CELL_W - 0.5 * j as f32 * CELL_W,
-        PAD + j as f32 * CELL_H,
+        X_OFFSET + i as f32 * CELL_W - 0.5 * j as f32 * CELL_W,
+        Y_OFFSET + j as f32 * CELL_H,
     )
 }
 
 #[derive(Clone, Copy)]
 struct LatticeTriangle {
     triad: Triad,
+    cell: (i32, i32),
     vertices: [(f32, f32); 3],
     center: (f32, f32),
 }
 
+fn pc_name(pc: u8) -> String {
+    Key::major(pc).name()
+}
+
+/// Repeated triangular tiling clipped to the 820×445 chart, so the lattice
+/// fills the whole card while still cycling through all 24 triads.
 fn lattice_triangles() -> Vec<LatticeTriangle> {
-    let mut out = Vec::with_capacity(24);
-    for j in 0..4u8 {
-        for i in 0..3u8 {
+    let mut out = Vec::new();
+    for j in -1..=4i32 {
+        for i in -3..=9i32 {
             let root = vertex_pc(i, j);
             let major = Triad::new(root, TriadQuality::Major);
-            let major_vertices = [
-                vertex_pos(i, j),
-                vertex_pos(i + 1, j),
-                vertex_pos(i + 1, j + 1),
-            ];
-            let major_center = average(&major_vertices);
-            out.push(LatticeTriangle {
-                triad: major,
-                vertices: major_vertices,
-                center: major_center,
-            });
-
+            push_visible_triangle(
+                &mut out,
+                major,
+                (i, j),
+                triangle_vertices_for(i, j, TriadQuality::Major),
+            );
             let minor = Triad::new(root, TriadQuality::Minor);
-            let minor_vertices = [
-                vertex_pos(i, j),
-                vertex_pos(i, j + 1),
-                vertex_pos(i + 1, j + 1),
-            ];
-            let minor_center = average(&minor_vertices);
-            out.push(LatticeTriangle {
-                triad: minor,
-                vertices: minor_vertices,
-                center: minor_center,
-            });
+            push_visible_triangle(
+                &mut out,
+                minor,
+                (i, j),
+                triangle_vertices_for(i, j, TriadQuality::Minor),
+            );
         }
     }
     out
 }
 
-fn average(points: &[(f32, f32); 3]) -> (f32, f32) {
-    (
-        (points[0].0 + points[1].0 + points[2].0) / 3.0,
-        (points[0].1 + points[1].1 + points[2].1) / 3.0,
-    )
+fn triangle_vertices_for(i: i32, j: i32, quality: TriadQuality) -> [(f32, f32); 3] {
+    match quality {
+        TriadQuality::Major => [
+            vertex_pos(i, j),
+            vertex_pos(i + 1, j),
+            vertex_pos(i + 1, j + 1),
+        ],
+        TriadQuality::Minor => [
+            vertex_pos(i, j),
+            vertex_pos(i, j + 1),
+            vertex_pos(i + 1, j + 1),
+        ],
+    }
 }
 
-fn pc_name(pc: u8) -> String {
-    Key::major(pc).name()
+fn neighbor_triangle(
+    cell: (i32, i32),
+    quality: TriadQuality,
+    transform: Transform,
+) -> (i32, i32, TriadQuality) {
+    let (i, j) = cell;
+    match (quality, transform) {
+        (TriadQuality::Major, Transform::P) => (i, j, TriadQuality::Minor),
+        (TriadQuality::Major, Transform::L) => (i + 1, j, TriadQuality::Minor),
+        (TriadQuality::Major, Transform::R) => (i, j - 1, TriadQuality::Minor),
+        (TriadQuality::Minor, Transform::P) => (i, j, TriadQuality::Major),
+        (TriadQuality::Minor, Transform::L) => (i - 1, j, TriadQuality::Major),
+        (TriadQuality::Minor, Transform::R) => (i, j + 1, TriadQuality::Major),
+    }
+}
+
+fn transform_color(transform: Transform) -> u32 {
+    match transform {
+        Transform::P => theme::TONNETZ_P,
+        Transform::L => theme::TONNETZ_L,
+        Transform::R => theme::TONNETZ_R,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransformEdge {
+    transform: Transform,
+    edge: [(f32, f32); 2],
+    mid: (f32, f32),
+}
+
+fn push_visible_triangle(
+    out: &mut Vec<LatticeTriangle>,
+    triad: Triad,
+    cell: (i32, i32),
+    vertices: [(f32, f32); 3],
+) {
+    let min_x = vertices.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+    let max_x = vertices
+        .iter()
+        .map(|p| p.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = vertices.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+    let max_y = vertices
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if max_x <= 0.0 || min_x >= LATTICE_W || max_y <= 0.0 || min_y >= LATTICE_H {
+        return;
+    }
+    let center = (
+        (vertices[0].0 + vertices[1].0 + vertices[2].0) / 3.0,
+        (vertices[0].1 + vertices[1].1 + vertices[2].1) / 3.0,
+    );
+    out.push(LatticeTriangle {
+        triad,
+        cell,
+        vertices,
+        center,
+    });
+}
+
+fn chip_fits(center: (f32, f32)) -> bool {
+    center.0 >= 32.0
+        && center.0 <= LATTICE_W - 32.0
+        && center.1 >= 15.0
+        && center.1 <= LATTICE_H - 15.0
+}
+
+fn center_distance(center: (f32, f32)) -> f32 {
+    let dx = center.0 - LATTICE_W / 2.0;
+    let dy = center.1 - LATTICE_H / 2.0;
+    dx * dx + dy * dy
 }
 
 impl TonnetzTrainer {
@@ -322,13 +398,61 @@ impl TonnetzTrainer {
         let entity = cx.entity();
         let current = self.current;
         let triangles = lattice_triangles();
+        let primary_index = triangles
+            .iter()
+            .enumerate()
+            .filter(|(_, triangle)| triangle.triad == current)
+            .min_by(|(_, a), (_, b)| {
+                center_distance(a.center)
+                    .partial_cmp(&center_distance(b.center))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(index, _)| index);
+        let primary = primary_index.map(|index| triangles[index]);
+        let transform_edges: Vec<TransformEdge> = primary
+            .map(|triangle| {
+                Transform::ALL
+                    .into_iter()
+                    .filter_map(|transform| {
+                        let (ni, nj, nq) =
+                            neighbor_triangle(triangle.cell, triangle.triad.quality, transform);
+                        let neighbor = triangle_vertices_for(ni, nj, nq);
+                        let shared: Vec<(f32, f32)> = triangle
+                            .vertices
+                            .iter()
+                            .copied()
+                            .filter(|p| {
+                                neighbor
+                                    .iter()
+                                    .any(|q| (q.0 - p.0).abs() < 0.01 && (q.1 - p.1).abs() < 0.01)
+                            })
+                            .collect();
+                        if shared.len() != 2 {
+                            return None;
+                        }
+                        Some(TransformEdge {
+                            transform,
+                            edge: [shared[0], shared[1]],
+                            mid: (
+                                (shared[0].0 + shared[1].0) / 2.0,
+                                (shared[0].1 + shared[1].1) / 2.0,
+                            ),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let canvas_triangles = triangles.clone();
-        let selected_pcs = current.pcs();
+        let canvas_edges = transform_edges.clone();
+        let chip_entity = entity.clone();
 
         let chart = div()
             .relative()
             .w(px(LATTICE_W))
             .h(px(LATTICE_H))
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(rgb(theme::BG))
             .child(
                 div().absolute().top_0().left_0().size_full().child(
                     canvas(
@@ -337,8 +461,8 @@ impl TonnetzTrainer {
                             let ox = bounds.origin.x;
                             let oy = bounds.origin.y;
                             // Triangle fills.
-                            for triangle in &canvas_triangles {
-                                let selected = triangle.triad == current;
+                            for (index, triangle) in canvas_triangles.iter().enumerate() {
+                                let selected = Some(index) == primary_index;
                                 let color = match (triangle.triad.quality, selected) {
                                     (TriadQuality::Major, false) => theme::TONNETZ_MAJOR_FILL,
                                     (TriadQuality::Major, true) => theme::TONNETZ_MAJOR_SELECTED,
@@ -350,23 +474,38 @@ impl TonnetzTrainer {
                                 }
                             }
                             // Edges.
-                            for triangle in &canvas_triangles {
-                                if triangle.triad == current {
+                            for (index, triangle) in canvas_triangles.iter().enumerate() {
+                                if Some(index) == primary_index {
                                     continue;
                                 }
                                 if let Some(path) = triangle_outline(triangle, ox, oy) {
                                     window.paint_path(path, rgb(theme::TONNETZ_EDGE));
                                 }
                             }
-                            if let Some(triangle) =
-                                canvas_triangles.iter().find(|t| t.triad == current)
-                            {
-                                let color = match current.quality {
-                                    TriadQuality::Major => theme::ACCENT_BRIGHT,
-                                    TriadQuality::Minor => theme::TONNETZ_MINOR_TEXT,
-                                };
-                                if let Some(path) = triangle_outline(triangle, ox, oy) {
-                                    window.paint_path(path, rgb(color));
+                            // P/L/R transformation edges on the primary copy.
+                            for transform_edge in &canvas_edges {
+                                let start = point(
+                                    ox + px(transform_edge.edge[0].0),
+                                    oy + px(transform_edge.edge[0].1),
+                                );
+                                let end = point(
+                                    ox + px(transform_edge.edge[1].0),
+                                    oy + px(transform_edge.edge[1].1),
+                                );
+                                let mut under = PathBuilder::stroke(px(4.5));
+                                under.move_to(start);
+                                under.line_to(end);
+                                if let Ok(path) = under.build() {
+                                    window.paint_path(path, rgb(theme::BG));
+                                }
+                                let mut stroke = PathBuilder::stroke(px(2.5));
+                                stroke.move_to(start);
+                                stroke.line_to(end);
+                                if let Ok(path) = stroke.build() {
+                                    window.paint_path(
+                                        path,
+                                        rgb(transform_color(transform_edge.transform)),
+                                    );
                                 }
                             }
                         },
@@ -374,14 +513,24 @@ impl TonnetzTrainer {
                     .size_full(),
                 ),
             )
-            // Pitch-class vertices.
+            // Pitch-class vertices (repeated across the tiled lattice).
             .children(
-                (0..=4u8)
-                    .flat_map(|j| (0..=3u8).map(move |i| (i, j)))
-                    .map(|(i, j)| {
-                        let pc = vertex_pc(i, j);
+                (-3..=10i32)
+                    .flat_map(|i| (-1..=5i32).map(move |j| (i, j)))
+                    .filter_map(move |(i, j)| {
                         let (x, y) = vertex_pos(i, j);
-                        let on_triad = selected_pcs.contains(&pc);
+                        if x < 10.0 || x > LATTICE_W - 10.0 || y < 10.0 || y > LATTICE_H - 10.0 {
+                            return None;
+                        }
+                        let pc = vertex_pc(i, j);
+                        let on_triad = primary
+                            .map(|triangle| {
+                                triangle
+                                    .vertices
+                                    .iter()
+                                    .any(|v| (v.0 - x).abs() < 0.01 && (v.1 - y).abs() < 0.01)
+                            })
+                            .unwrap_or(false);
                         let (bg, border, text) = if on_triad {
                             match current.quality {
                                 TriadQuality::Major => {
@@ -400,89 +549,144 @@ impl TonnetzTrainer {
                                 theme::TEXT_SECONDARY,
                             )
                         };
+                        Some(
+                            div()
+                                .absolute()
+                                .left(px(x - 11.0))
+                                .top(px(y - 11.0))
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(bg))
+                                .border_1()
+                                .border_color(rgb(border))
+                                .text_size(px(9.0))
+                                .font_weight(if on_triad {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(text))
+                                .child(pc_name(pc)),
+                        )
+                    }),
+            )
+            // Triad chips, centered on each visible triangle.
+            .children(
+                triangles
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(index, triangle)| {
+                        if !chip_fits(triangle.center) {
+                            return None;
+                        }
+                        let triad = triangle.triad;
+                        let selected = Some(index) == primary_index;
+                        let is_major = triad.quality == TriadQuality::Major;
+                        let (bg, border, text) = if selected {
+                            if is_major {
+                                (theme::ACCENT_BRIGHT, theme::ACCENT_BRIGHT, 0x0b1020)
+                            } else {
+                                (
+                                    theme::TONNETZ_MINOR_TEXT,
+                                    theme::TONNETZ_MINOR_TEXT,
+                                    0x1b1408,
+                                )
+                            }
+                        } else if is_major {
+                            (
+                                theme::ACCENT_DIM,
+                                theme::TONNETZ_MAJOR_BORDER,
+                                theme::ACCENT_BRIGHT,
+                            )
+                        } else {
+                            (
+                                theme::TONNETZ_MINOR_SOFT,
+                                theme::TONNETZ_MINOR_BORDER,
+                                theme::TONNETZ_MINOR_TEXT,
+                            )
+                        };
+                        let click_entity = chip_entity.clone();
+                        let debug =
+                            format!("tonnetz-triad-{}-{index}", triad.name().to_lowercase());
+                        Some(
+                            div()
+                                .id(("tonnetz-triad", index))
+                                .debug_selector(move || debug.clone())
+                                .absolute()
+                                .left(px(triangle.center.0 - 29.0))
+                                .top(px(triangle.center.1 - 12.0))
+                                .w(px(58.0))
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(bg))
+                                .border_1()
+                                .border_color(rgb(border))
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(rgb(if selected { bg } else { theme::SURFACE_HOVER }))
+                                })
+                                .active(|s| s.opacity(0.85))
+                                .text_size(px(11.0))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(text))
+                                .on_click(move |_, _, cx| {
+                                    click_entity
+                                        .update(cx, |trainer, cx| trainer.select_triad(triad, cx));
+                                })
+                                .child(triad.name()),
+                        )
+                    }),
+            )
+            // P / L / R badges on the current triangle's three edges.
+            .children(
+                transform_edges
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, edge)| {
+                        let transform = edge.transform;
+                        let color = transform_color(transform);
+                        let click_entity = entity.clone();
+                        let debug = format!("tonnetz-edge-{}", transform.label().to_lowercase());
                         div()
+                            .id(("tonnetz-edge", index))
+                            .debug_selector(move || debug.clone())
                             .absolute()
-                            .left(px(x - 11.0))
-                            .top(px(y - 11.0))
-                            .w(px(22.0))
-                            .h(px(22.0))
+                            .left(px(edge.mid.0 - 9.0))
+                            .top(px(edge.mid.1 - 9.0))
+                            .w(px(18.0))
+                            .h(px(18.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .bg(rgb(bg))
+                            .bg(rgb(theme::BG))
                             .border_1()
-                            .border_color(rgb(border))
+                            .border_color(rgb(color))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                            .active(|s| s.opacity(0.85))
                             .text_size(px(9.0))
-                            .font_weight(if on_triad {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(color))
+                            .on_click(move |_, _, cx| {
+                                click_entity.update(cx, |trainer, cx| {
+                                    trainer.apply_transform(transform, cx)
+                                });
                             })
-                            .text_color(rgb(text))
-                            .child(pc_name(pc))
+                            .child(transform.letter())
                     }),
-            )
-            // Triad chips, centered on each triangle.
-            .children(triangles.iter().enumerate().map(|(index, triangle)| {
-                let triad = triangle.triad;
-                let selected = triad == current;
-                let is_major = triad.quality == TriadQuality::Major;
-                let (bg, border, text) = if selected {
-                    if is_major {
-                        (theme::ACCENT_BRIGHT, theme::ACCENT_BRIGHT, 0x0b1020)
-                    } else {
-                        (
-                            theme::TONNETZ_MINOR_TEXT,
-                            theme::TONNETZ_MINOR_TEXT,
-                            0x1b1408,
-                        )
-                    }
-                } else if is_major {
-                    (
-                        theme::ACCENT_DIM,
-                        theme::TONNETZ_MAJOR_BORDER,
-                        theme::ACCENT_BRIGHT,
-                    )
-                } else {
-                    (
-                        theme::TONNETZ_MINOR_SOFT,
-                        theme::TONNETZ_MINOR_BORDER,
-                        theme::TONNETZ_MINOR_TEXT,
-                    )
-                };
-                let click_entity = entity.clone();
-                let debug = format!("tonnetz-triad-{}", triad.name().to_lowercase());
-                div()
-                    .id(("tonnetz-triad", index))
-                    .debug_selector(move || debug.clone())
-                    .absolute()
-                    .left(px(triangle.center.0 - 29.0))
-                    .top(px(triangle.center.1 - 12.0))
-                    .w(px(58.0))
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .bg(rgb(bg))
-                    .border_1()
-                    .border_color(rgb(border))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(if selected { bg } else { theme::SURFACE_HOVER })))
-                    .active(|s| s.opacity(0.85))
-                    .text_size(px(11.0))
-                    .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(rgb(text))
-                    .on_click(move |_, _, cx| {
-                        click_entity.update(cx, |trainer, cx| trainer.select_triad(triad, cx));
-                    })
-                    .child(triad.name())
-            }));
+            );
 
         chart
     }

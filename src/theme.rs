@@ -42,6 +42,9 @@ pub const TONNETZ_MINOR_TEXT: u32 = 0xf6c56b;
 pub const TONNETZ_MINOR_SOFT: u32 = 0x2c2215;
 pub const TONNETZ_MINOR_BORDER: u32 = 0x6b5221;
 pub const TONNETZ_EDGE: u32 = 0x2f3a50;
+pub const TONNETZ_P: u32 = 0x7dd3fc;
+pub const TONNETZ_L: u32 = 0x86efac;
+pub const TONNETZ_R: u32 = 0xf0a6ff;
 
 // Oscilloscope
 pub const SCOPE_BG: u32 = 0x0a0f17;
