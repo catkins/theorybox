@@ -78,7 +78,66 @@ pub fn synth_wav(blocks: &[Vec<u8>], step_secs: f32) -> Vec<u8> {
 #[cfg(not(any(test, feature = "sim")))]
 static CURRENT: Mutex<Option<(Child, PathBuf)>> = Mutex::new(None);
 #[cfg(not(any(test, feature = "sim")))]
+static NOTE_PLAYERS: Mutex<Vec<(Child, PathBuf)>> = Mutex::new(Vec::new());
+#[cfg(not(any(test, feature = "sim")))]
 static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(any(test, feature = "sim")))]
+fn temp_wav_path(kind: &str) -> (u64, PathBuf) {
+    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (
+        id,
+        std::env::temp_dir().join(format!("theorybox-{kind}-{}-{id}.wav", std::process::id())),
+    )
+}
+
+#[cfg(not(any(test, feature = "sim")))]
+fn stop_notes(players: &mut Vec<(Child, PathBuf)>) {
+    for (mut child, path) in players.drain(..) {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(not(any(test, feature = "sim")))]
+fn prune_notes(players: &mut Vec<(Child, PathBuf)>) {
+    let mut i = 0;
+    while i < players.len() {
+        let finished = matches!(players[i].0.try_wait(), Ok(Some(_)));
+        if finished {
+            let (_, path) = players.remove(i);
+            let _ = std::fs::remove_file(path);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Play a single note immediately without interrupting other notes. Used for
+/// the on-screen piano and computer keyboard so they sound like an instrument.
+pub fn play_note(note: u8) {
+    #[cfg(any(test, feature = "sim"))]
+    {
+        let _ = note;
+    }
+    #[cfg(not(any(test, feature = "sim")))]
+    {
+        let wav = synth_wav(&[vec![note]], 0.85);
+        let (_, path) = temp_wav_path("note");
+        if std::fs::write(&path, wav).is_err() {
+            return;
+        }
+        if let Ok(mut players) = NOTE_PLAYERS.lock() {
+            prune_notes(&mut players);
+            if let Ok(child) = Command::new("afplay").arg(&path).spawn() {
+                players.push((child, path));
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
 
 /// Play sequential blocks through `afplay`, interrupting any previous sound.
 pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
@@ -92,11 +151,12 @@ pub fn play(blocks: &[Vec<u8>], step_secs: f32) {
             return;
         }
         let wav = synth_wav(blocks, step_secs);
-        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("theorybox-{}-{}.wav", std::process::id(), id));
+        let (_, path) = temp_wav_path("clip");
         if std::fs::write(&path, wav).is_err() {
             return;
+        }
+        if let Ok(mut players) = NOTE_PLAYERS.lock() {
+            stop_notes(&mut players);
         }
         if let Ok(mut guard) = CURRENT.lock() {
             if let Some((mut old, old_path)) = guard.take() {

@@ -116,6 +116,7 @@ pub fn render_piano<T: 'static>(
             .hover(move |s| s.bg(rgb(hover_bg)))
             .active(|s| s.opacity(0.92))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                crate::audio::play_note(note);
                 down_entity.update(cx, |view, cx| {
                     handle(
                         view,
@@ -207,6 +208,7 @@ pub fn render_piano<T: 'static>(
             .hover(move |s| s.bg(rgb(hover_bg)))
             .active(|s| s.opacity(0.92))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                crate::audio::play_note(note);
                 down_entity.update(cx, |view, cx| {
                     handle(
                         view,

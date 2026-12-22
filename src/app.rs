@@ -455,6 +455,9 @@ impl TheoryBox {
             }
             _ => {
                 if let Some(note) = Self::note_for_key(&key) {
+                    if !event.is_held {
+                        crate::audio::play_note(note);
+                    }
                     self.route_midi(
                         MidiEvent::NoteOn {
                             note,
