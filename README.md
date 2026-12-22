@@ -8,6 +8,17 @@ There are now **seven modules** in the sidebar: **Chord Progressions**, **Scales
 
 **On the names:** *Chord Progressions* is a guided reading/playing trainer (it shows the staff and checks what you play — true listening practice lives under **Ear Training**, which uses the built-in synth).
 
+## Screenshots
+
+Rendered by the app's offscreen simulator (`scripts/simulate.sh`):
+
+| | |
+| --- | --- |
+| ![Chord Progressions](docs/screenshots/chord-progressions.png) | ![Scales & Modes](docs/screenshots/scales-modes.png) |
+| ![Chord Builder](docs/screenshots/chord-builder.png) | ![Intervals](docs/screenshots/intervals.png) |
+| ![Roman Numerals](docs/screenshots/roman-numerals.png) | ![Ear Training](docs/screenshots/ear-training.png) |
+| ![Voice Leading](docs/screenshots/voice-leading.png) | |
+
 ## Features
 
 - **Seven modules** — switch from the compact mode list in the sidebar: Chord Progressions, Scales & Modes, Chord Builder, Intervals, Roman Numerals, Ear Training, Voice Leading.
