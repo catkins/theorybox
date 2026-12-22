@@ -1,0 +1,14 @@
+[package]
+name = "theorybox"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# `macos-blade` uses the blade-graphics renderer, which compiles Metal
+# shaders at runtime — no Xcode `metal` toolchain needed at build time.
+gpui = { version = "0.2", features = ["macos-blade"] }
+midir = "0.11"
+nusb = "0.2"
+anyhow = "1"
+rand = "0.8"
+futures = "0.3"
