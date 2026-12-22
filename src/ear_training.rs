@@ -760,7 +760,7 @@ impl EarTraining {
             .child(div().flex().flex_row().flex_wrap().gap_1().children(
                 scale_notes.into_iter().map(|note| {
                     div()
-                        .px_2()
+                        .px(px(6.0))
                         .py_1()
                         .rounded_md()
                         .bg(rgb(theme::SURFACE_RAISED))
