@@ -93,6 +93,40 @@ pub fn voiced_midi(root: u8, intervals: &[u8], inversion: usize) -> Vec<u8> {
     out
 }
 
+/// Try to name a set of sounding MIDI notes as a tertian chord. Exact
+/// pitch-class matches only; returns slash notation when the bass isn't root.
+pub fn name_pitches(notes: &[u8]) -> Option<String> {
+    if notes.len() < 2 {
+        return None;
+    }
+    let pcs: BTreeSet<u8> = notes.iter().map(|note| note % 12).collect();
+    if pcs.len() < 2 {
+        return None;
+    }
+    let bass = notes.iter().min().map(|note| note % 12)?;
+    let mut roots = vec![bass];
+    roots.extend((0..12u8).filter(|root| *root != bass));
+    for root in roots {
+        for quality in QUALITIES {
+            let expected: BTreeSet<u8> = quality
+                .intervals
+                .iter()
+                .map(|interval| (root + interval) % 12)
+                .collect();
+            if expected == pcs {
+                let key = Key::major(root);
+                let slash = if bass == root {
+                    String::new()
+                } else {
+                    format!("/{}", key.spell_pc(bass))
+                };
+                return Some(format!("{}{}{}", key.name(), quality.suffix, slash));
+            }
+        }
+    }
+    None
+}
+
 pub fn inversion_label(inversion: usize) -> &'static str {
     match inversion {
         0 => "root position",
@@ -611,5 +645,15 @@ mod tests {
         assert_eq!(b.note_names(), ["Db", "F", "Ab"]);
         let q = ChordBuilder::with_target(11, 3, 0); // B augmented
         assert_eq!(q.note_names(), ["B", "D#", "F##"]);
+    }
+    #[test]
+    fn names_chords_from_sounding_notes() {
+        assert_eq!(name_pitches(&[60, 64, 67]).as_deref(), Some("C"));
+        assert_eq!(name_pitches(&[64, 67, 72]).as_deref(), Some("C/E"));
+        assert_eq!(name_pitches(&[60, 63, 67, 70]).as_deref(), Some("Cm7"));
+        assert_eq!(name_pitches(&[60, 64, 67, 71]).as_deref(), Some("Cmaj7"));
+        assert_eq!(name_pitches(&[58, 62, 65, 69]).as_deref(), Some("Bbmaj7"));
+        assert_eq!(name_pitches(&[60]).as_deref(), None);
+        assert_eq!(name_pitches(&[60, 61, 64]).as_deref(), None);
     }
 }

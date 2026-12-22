@@ -236,6 +236,9 @@ pub struct ScopeNote {
     pub midi: u8,
     pub start_secs: f32,
     pub dur_secs: f32,
+    /// How long the note counts as held for chord naming (clip blocks stop
+    /// at the next step; piano note voices count for their full ring).
+    pub held_secs: f32,
 }
 
 /// A phase-locked window into the synthesized waveform.
@@ -267,6 +270,23 @@ impl ScopeFrame {
 
     pub fn is_active(&self) -> bool {
         self.elapsed_secs() < self.duration_secs
+    }
+
+    /// MIDI notes considered held right now, ascending.
+    pub fn active_notes(&self) -> Vec<u8> {
+        self.active_notes_at(self.elapsed_secs())
+    }
+
+    fn active_notes_at(&self, elapsed: f32) -> Vec<u8> {
+        let mut notes: Vec<u8> = self
+            .notes
+            .iter()
+            .filter(|note| elapsed >= note.start_secs && elapsed < note.start_secs + note.held_secs)
+            .map(|note| note.midi)
+            .collect();
+        notes.sort_unstable();
+        notes.dedup();
+        notes
     }
 
     /// A note-aware trigger window: lock onto the latest sounding block and
@@ -358,6 +378,7 @@ fn block_notes(blocks: &[Vec<u8>], step_secs: f32) -> Vec<ScopeNote> {
                 midi,
                 start_secs: index as f32 * step,
                 dur_secs,
+                held_secs: step,
             });
         }
     }
@@ -415,10 +436,12 @@ fn rebuild_note_scope(voices: &[NoteVoice]) {
         let offset_samples = (offset_secs * SAMPLE_RATE as f32).round() as usize;
         total_samples = total_samples.max(offset_samples + voice.samples.len());
         offsets.push(offset_samples);
+        let dur_secs = voice.samples.len() as f32 / SAMPLE_RATE as f32;
         notes.push(ScopeNote {
             midi: voice.midi,
             start_secs: offset_secs,
-            dur_secs: voice.samples.len() as f32 / SAMPLE_RATE as f32,
+            dur_secs,
+            held_secs: dur_secs,
         });
     }
     let mut mix = vec![0.0_f32; total_samples];
@@ -634,6 +657,7 @@ mod tests {
             midi: 69,
             start_secs: 0.0,
             dur_secs: 1.0,
+            held_secs: 1.0,
         }]);
         let a = frame.window_at(0.2).unwrap();
         let b = frame.window_at(0.227).unwrap();
@@ -711,16 +735,19 @@ mod tests {
                 midi: 48,
                 start_secs: 0.0,
                 dur_secs: 0.4,
+                held_secs: 0.3,
             },
             ScopeNote {
                 midi: 52,
                 start_secs: 0.0,
                 dur_secs: 0.4,
+                held_secs: 0.3,
             },
             ScopeNote {
                 midi: 72,
                 start_secs: 0.3,
                 dur_secs: 0.4,
+                held_secs: 0.3,
             },
         ]);
         assert_eq!(frame.window_at(0.1).unwrap().trigger_midi, Some(48));
