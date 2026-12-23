@@ -26,6 +26,9 @@ use crate::midi::{MidiEvent, MidiPortInfo};
 use crate::roman::RomanTrainer;
 use crate::scales::{ScaleDrill, ScalesTraining};
 use crate::staff;
+use crate::teacher::exercise::ExerciseStatus;
+use crate::teacher::runtime::AgentStatus;
+use crate::teacher::ui::TeacherWorkspace;
 use crate::theme;
 use crate::theory::{self, Key, Mode, SCALES};
 use crate::tonnetz::{TonnetzTrainer, Triad, TriadQuality};
@@ -56,6 +59,7 @@ struct Sim {
     ear: Entity<EarTraining>,
     voice: Entity<VoiceLeading>,
     tonnetz: Entity<TonnetzTrainer>,
+    teacher: Entity<TeacherWorkspace>,
     out_dir: PathBuf,
     checks: usize,
 }
@@ -88,6 +92,7 @@ impl Sim {
         let ear = cx.update(|app| root.read(app).ear_training());
         let voice = cx.update(|app| root.read(app).voice_leading());
         let tonnetz = cx.update(|app| root.read(app).tonnetz());
+        let teacher = cx.update(|app| root.read(app).teacher());
         let handle: AnyWindowHandle = window.into();
         cx.run_until_parked();
         Ok(Self {
@@ -102,6 +107,7 @@ impl Sim {
             ear,
             voice,
             tonnetz,
+            teacher,
             out_dir: out_dir.to_path_buf(),
             checks: 0,
         })
@@ -294,6 +300,71 @@ impl Sim {
     fn tonnetz_read<R>(&self, f: impl FnOnce(&TonnetzTrainer) -> R) -> R {
         let e = self.tonnetz.clone();
         self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn update_teacher(
+        &mut self,
+        f: impl FnOnce(&mut TeacherWorkspace, &mut gpui_kit::Context<TeacherWorkspace>),
+    ) {
+        self.teacher.update(&mut self.cx, |v, cx| {
+            f(v, cx);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn teacher_read<R>(&self, f: impl FnOnce(&TeacherWorkspace) -> R) -> R {
+        let e = self.teacher.clone();
+        self.cx.read(|app| f(e.read(app)))
+    }
+
+    fn pump_teacher(&mut self) -> Result<()> {
+        self.teacher.update(&mut self.cx, |v, cx| {
+            v.pump_runtime(cx);
+        });
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
+    fn send_teacher_midi(&mut self, event: MidiEvent) {
+        self.update_teacher(|v, cx| v.handle_midi_event(event, cx));
+    }
+
+    fn play_teacher_chord(&mut self, notes: &[u8], hold: bool) {
+        for &note in notes {
+            self.send_teacher_midi(MidiEvent::NoteOn {
+                note,
+                velocity: 100,
+            });
+        }
+        if !hold {
+            for &note in notes {
+                self.send_teacher_midi(MidiEvent::NoteOff { note });
+            }
+        }
+    }
+
+    fn wait_teacher<F>(&mut self, timeout_ms: u64, mut condition: F) -> Result<()>
+    where
+        F: FnMut(&TeacherWorkspace) -> bool,
+    {
+        let start = std::time::Instant::now();
+        loop {
+            self.pump_teacher()?;
+            if self.teacher_read(|t| condition(t)) {
+                return Ok(());
+            }
+            if start.elapsed() >= std::time::Duration::from_millis(timeout_ms) {
+                return Err(anyhow!(
+                    "timed out waiting for teacher state (active={:?}, busy={}, transcript={}, status={:?})",
+                    self.teacher_read(|t| t.active_exercise_id().map(str::to_string)),
+                    self.teacher_read(|t| t.is_busy()),
+                    self.teacher_read(|t| t.transcript_len()),
+                    self.teacher_read(|t| t.status())
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn screenshot(&mut self, name: &str) -> Result<()> {
@@ -909,6 +980,141 @@ pub fn run(out_dir: &Path) -> Result<()> {
     )?;
     std::thread::sleep(std::time::Duration::from_millis(120));
     sim.screenshot("23-tonnetz")?;
+
+    // ---- 18. AI Teacher ----
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::Teacher, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.wait_teacher(3_000, |t| t.backend_label().contains("mock"))?;
+    sim.check(
+        sim.teacher_read(|t| t.surfaces().is_empty()),
+        "teacher starts with an empty lesson workspace and a scripted mock backend",
+    )?;
+
+    // Static JSON fixture rendered through the same native component renderer.
+    sim.update_teacher(|t, cx| t.load_fixture(cx));
+    sim.check(
+        sim.teacher_read(|t| {
+            t.surfaces()
+                .active()
+                .map(|s| s.id == "sample-maj7-dom7" && s.component("exercise").is_some())
+                .unwrap_or(false)
+        }),
+        "bundled JSON lesson fixture builds a validated surface",
+    )?;
+    sim.check(
+        sim.teacher_read(|t| t.active_exercise_id() == Some("play-maj7")),
+        "fixture exercise component becomes the active local exercise",
+    )?;
+    sim.screenshot("24-teacher-fixture")?;
+
+    // Local MIDI feedback: a wrong chord is captured without inference.
+    sim.play_teacher_chord(&[60, 64, 67, 70], false); // C7 instead of Cmaj7
+    let fixture_result = sim.teacher_read(|t| t.exercise_result("play-maj7").unwrap());
+    sim.check(
+        fixture_result.attempts == 1
+            && fixture_result.mistakes.len() == 1
+            && fixture_result.mistakes[0].unexpected == vec!["Bb".to_string()]
+            && fixture_result.mistakes[0].missing == vec!["B".to_string()],
+        "wrong chord produces structured local feedback (unexpected Bb, missing B)",
+    )?;
+    sim.check(
+        sim.teacher_read(|t| t.exercise_status("play-maj7") == Some(ExerciseStatus::Pending)),
+        "wrong attempt leaves the exercise pending for a retry",
+    )?;
+    sim.update_teacher(|t, cx| t.sim_activate_exercise("play-maj7", cx));
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_bottom(cx));
+    sim.screenshot("25-teacher-local-feedback")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
+
+    // End-to-end acceptance flow through the real Rig agent loop with the
+    // deterministic mock model. The agent constructs the lesson at runtime.
+    sim.update_teacher(|t, cx| {
+        t.sim_send_message(
+            "Teach me the difference between a major seventh and a dominant seventh chord.",
+            cx,
+        );
+    });
+    sim.wait_teacher(8_000, |t| {
+        t.surfaces()
+            .active()
+            .map(|s| s.id == "lesson-maj7-dom7")
+            .unwrap_or(false)
+            && t.active_exercise_id() == Some("play-maj7")
+            && t.status() == AgentStatus::WaitingForStudent
+    })?;
+    sim.check(
+        sim.teacher_read(|t| {
+            t.surfaces()
+                .active()
+                .map(|s| {
+                    s.components.len() == 13
+                        && s.component("keyboard").is_some()
+                        && s.component("comparison").is_some()
+                        && s.component("demo").is_some()
+                })
+                .unwrap_or(false)
+        }),
+        "mock agent constructs the comparison lesson via A2UI tools",
+    )?;
+    sim.screenshot("26-teacher-agent-lesson")?;
+
+    // Student plays Cmaj7: the app evaluates locally and returns the result.
+    sim.play_teacher_chord(&[60, 64, 67, 71], false);
+    sim.wait_teacher(8_000, |t| {
+        t.active_exercise_id() == Some("play-dom7")
+            && t.status() == AgentStatus::WaitingForStudent
+            && t.surfaces()
+                .active()
+                .map(|s| {
+                    s.component("exercise")
+                        .map(|c| c.exercise_ref().as_deref() == Some("play-dom7"))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+    })?;
+    sim.check(
+        sim.teacher_read(|t| t.exercise_status("play-maj7") == Some(ExerciseStatus::Completed)),
+        "playing Cmaj7 completes the agent-built exercise",
+    )?;
+    sim.check(
+        sim.teacher_read(|t| t.exercise_status("play-dom7") == Some(ExerciseStatus::Pending)),
+        "teacher adapts the exercise to a dominant seventh after the result",
+    )?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_bottom(cx));
+    sim.screenshot("27-teacher-adaptive")?;
+
+    // Student plays C7; the agent explains the difference in its final reply.
+    sim.play_teacher_chord(&[60, 64, 67, 70], false);
+    sim.wait_teacher(8_000, |t| {
+        !t.is_busy()
+            && t.status() == AgentStatus::Idle
+            && t.last_assistant_text()
+                .map(|text| text.contains("That's it!"))
+                .unwrap_or(false)
+    })?;
+    sim.check(
+        sim.teacher_read(|t| t.exercise_status("play-dom7") == Some(ExerciseStatus::Completed)),
+        "playing C7 completes the adaptive follow-up exercise",
+    )?;
+    sim.check(
+        sim.teacher_read(|t| {
+            t.last_assistant_text()
+                .map(|text| text.contains("B natural") && text.contains("B♭"))
+                .unwrap_or(false)
+        }),
+        "teacher's final explanation reflects the completed lesson",
+    )?;
+    sim.screenshot("28-teacher-lesson-complete")?;
+
+    // In-app credential panel (previewed without touching the real Keychain).
+    sim.update_teacher(|t, cx| t.sim_show_credentials_panel(cx));
+    sim.check(
+        sim.teacher_read(|t| t.credentials_panel_open()),
+        "teacher shows the in-app OpenCode Go credential panel",
+    )?;
+    sim.screenshot("29-teacher-credentials")?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

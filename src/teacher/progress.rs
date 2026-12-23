@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Persistent teacher profile: conversation transcript, lesson surfaces,
 //! active exercise state and the student progress model.
 
@@ -101,10 +102,16 @@ impl StudentProgress {
         stats.mistakes += result.mistakes.len() as u32;
         for mistake in &result.mistakes {
             for name in &mistake.unexpected {
-                *self.mistake_counts.entry(format!("unexpected:{name}")).or_insert(0) += 1;
+                *self
+                    .mistake_counts
+                    .entry(format!("unexpected:{name}"))
+                    .or_insert(0) += 1;
             }
             for name in &mistake.missing {
-                *self.mistake_counts.entry(format!("missing:{name}")).or_insert(0) += 1;
+                *self
+                    .mistake_counts
+                    .entry(format!("missing:{name}"))
+                    .or_insert(0) += 1;
             }
         }
         self.recent_results.push(result.clone());
@@ -368,8 +375,12 @@ mod tests {
         let path = temp_path("profile");
         let store = ProfileStore::at(&path);
         let mut profile = TeacherProfile::default();
-        profile.transcript.push(TranscriptEntry::user("Teach me ii-V-I"));
-        profile.transcript.push(TranscriptEntry::assistant("Let's start in C."));
+        profile
+            .transcript
+            .push(TranscriptEntry::user("Teach me ii-V-I"));
+        profile
+            .transcript
+            .push(TranscriptEntry::assistant("Let's start in C."));
         profile.progress.exercises_completed = 2;
         store.save(&profile).unwrap();
 
@@ -406,21 +417,31 @@ mod tests {
         )
         .unwrap();
         for midi in [60u8, 64, 67, 70] {
-            ex.handle_midi(crate::midi::MidiEvent::NoteOn { note: midi, velocity: 100 });
+            ex.handle_midi(crate::midi::MidiEvent::NoteOn {
+                note: midi,
+                velocity: 100,
+            });
         }
         for midi in [60u8, 64, 67, 70] {
             ex.handle_midi(crate::midi::MidiEvent::NoteOff { note: midi });
         }
         for midi in [60u8, 64, 67, 71] {
-            ex.handle_midi(crate::midi::MidiEvent::NoteOn { note: midi, velocity: 100 });
+            ex.handle_midi(crate::midi::MidiEvent::NoteOn {
+                note: midi,
+                velocity: 100,
+            });
         }
         let result = ex.result();
         progress.record(&result);
         let summary = progress.summary();
         assert_eq!(summary["exercises_completed"], 1);
         let notes = summary["recurring_mistakes"].as_array().unwrap();
-        assert!(notes.iter().any(|m| m["note"] == "Bb" && m["kind"] == "unexpected"));
-        assert!(notes.iter().any(|m| m["note"] == "B" && m["kind"] == "missing"));
+        assert!(notes
+            .iter()
+            .any(|m| m["note"] == "Bb" && m["kind"] == "unexpected"));
+        assert!(notes
+            .iter()
+            .any(|m| m["note"] == "B" && m["kind"] == "missing"));
         assert!(summary["weaknesses"].as_array().unwrap().len() == 1);
     }
 }

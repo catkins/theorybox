@@ -1,0 +1,133 @@
+{
+  "surfaceId": "sample-maj7-dom7",
+  "dataModel": {
+    "lesson": {
+      "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural."
+    }
+  },
+  "messages": [
+    {
+      "version": "v0.9",
+      "createSurface": {
+        "surfaceId": "sample-maj7-dom7",
+        "catalogId": "theorybox"
+      }
+    },
+    {
+      "version": "v0.9",
+      "updateDataModel": {
+        "surfaceId": "sample-maj7-dom7",
+        "path": "/",
+        "value": {
+          "lesson": {
+            "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural."
+          }
+        }
+      }
+    },
+    {
+      "version": "v0.9",
+      "updateComponents": {
+        "surfaceId": "sample-maj7-dom7",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": [
+              "title",
+              "intro",
+              "comparison",
+              "keyboard",
+              "demo",
+              "feedback",
+              "exercise",
+              "actions"
+            ],
+            "gap": 3
+          },
+          {
+            "id": "title",
+            "component": "Heading",
+            "text": "Major seventh vs dominant seventh",
+            "level": 1
+          },
+          {
+            "id": "intro",
+            "component": "Text",
+            "text": "Both chords are built on a major triad. The only difference is the seventh: a major seventh sits a semitone below the octave (B in C), while a dominant seventh is a whole tone below it (B♭ in C)."
+          },
+          {
+            "id": "comparison",
+            "component": "Row",
+            "children": ["maj7", "dom7"],
+            "gap": 3
+          },
+          {
+            "id": "maj7",
+            "component": "ChordDiagram",
+            "root": "C",
+            "quality": "maj7",
+            "title": "Major seventh (Cmaj7)"
+          },
+          {
+            "id": "dom7",
+            "component": "ChordDiagram",
+            "root": "C",
+            "quality": "7",
+            "title": "Dominant seventh (C7)"
+          },
+          {
+            "id": "keyboard",
+            "component": "Piano",
+            "highlightedNotes": ["C", "E", "G", "B", "Bb"],
+            "label": "Compare B natural (major 7th) with B♭ (dominant 7th)"
+          },
+          {
+            "id": "demo",
+            "component": "Playback",
+            "label": "Hear Cmaj7 → C7",
+            "chords": [
+              ["C4", "E4", "G4", "B4"],
+              ["C4", "E4", "G4", "Bb4"]
+            ],
+            "stepMs": 900
+          },
+          {
+            "id": "feedback",
+            "component": "Callout",
+            "tone": "info",
+            "title": "Your turn",
+            "text": {"path": "/lesson/feedback"}
+          },
+          {
+            "id": "exercise",
+            "component": "ChordExercise",
+            "root": "C",
+            "quality": "maj7",
+            "showHints": false,
+            "exerciseId": "play-maj7",
+            "prompt": "Play Cmaj7 — C, E, G, B."
+          },
+          {
+            "id": "actions",
+            "component": "Row",
+            "children": ["hint-button", "skip-button"],
+            "gap": 2
+          },
+          {
+            "id": "hint-button",
+            "component": "Button",
+            "label": "Show hint",
+            "action": {"name": "hint"}
+          },
+          {
+            "id": "skip-button",
+            "component": "Button",
+            "label": "Skip exercise",
+            "action": {"name": "skip"}
+          }
+        ]
+      }
+    }
+  ]
+}

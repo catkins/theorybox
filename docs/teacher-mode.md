@@ -1,0 +1,207 @@
+# TheoryBox AI Teacher
+
+The **AI Teacher** mode turns TheoryBox into an interactive tutoring workspace. A teacher agent constructs lessons at runtime from a constrained native component catalogue, demonstrates musical ideas, listens to the student through the local exercise engine, and adapts subsequent explanations and exercises based on the structured result.
+
+The design has three deliberately separate layers:
+
+1. **Lesson protocol** (`src/teacher/protocol.rs`, `src/teacher/exercise.rs`) — serialisable A2UI-style surface messages, component definitions, data bindings, actions and exercise specs/results. No GPUI or model types.
+2. **Agent runtime** (`src/teacher/runtime.rs`) — Rig agent lifecycle, OpenCode Go inference, typed tool registry, surface manager, exercise bookkeeping, interaction suspension, cancellation and profile persistence. Runs on a dedicated Tokio thread; communicates with the UI only via typed channels.
+3. **Native renderer** (`src/teacher/ui.rs`) — maps protocol components onto TheoryBox's existing GPUI widgets (`piano`, `staff`, `circle`, `tonnetz`, `audio`, `exercise`), routes MIDI and mouse input locally, and renders the lesson + conversation panes.
+
+Music theory, note spelling, chord/scale construction, MIDI interpretation, scoring, mistakes and playback remain deterministic and local. The model is responsible for pedagogy, explanations and lesson composition, never for validating answers.
+
+## Enabling live inference and credentials
+
+The primary way to provide credentials is **in-app**: open **AI Teacher → 🔑 Connect / Key**, paste your OpenCode Go API key and press **Save key** (or `Enter`). The key is stored as a generic password in the user's **macOS login Keychain** via `Security.framework` (`src/teacher/credentials.rs`):
+
+- service: `com.theorybox.teacher`
+- account: `opencode-api-key`
+
+The key is never written to `teacher_profile.json`, config files, logs or the transcript. The input is masked, supports `⌘V` paste, validates away whitespace/control characters and can be removed again from the same panel (**Remove saved key**). Saving/removing immediately reconnects the live runtime without restarting the app; errors (locked Keychain, denied access) stay visible in the panel without wiping the typed value.
+
+`OPENCODE_API_KEY` remains a supported fallback for development/CI runtimes; a Keychain entry takes precedence over the environment variable. The conversation uses a persisted stable `conversation_id` as the OpenCode Go cache key (`GenerationOptions::cache_key`, sent as `x-opencode-session`). Without either credential, the mode still works offline: the bundled sample lesson can be opened, and chat replies explain how to connect the teacher.
+
+```sh
+export OPENCODE_API_KEY=...                   # optional fallback when no in-app Keychain key exists
+export THEORYBOX_TEACHER_MODEL=glm-5.3       # optional; configurable model
+cargo run
+```
+
+Optional configuration:
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENCODE_API_KEY` | — | Optional OpenCode Go fallback credential (in-app Keychain key wins) |
+| `THEORYBOX_TEACHER_MODEL` | `glm-5.3` | Model id passed to `opencode::go_from_env().completion(...)` |
+| `THEORYBOX_TEACHER_MAX_TURNS` | `12` | Model-call/turn budget per user prompt (clamped 2–50) |
+| `THEORYBOX_TEACHER_AWAIT_TIMEOUT_SECS` | `300` | Default `await_interaction` wait (clamped 5–900) |
+| `THEORYBOX_TEACHER_PROFILE` | platform default | Explicit profile JSON path |
+| `THEORYBOX_DATA_DIR` | platform default | Data directory containing `teacher_profile.json` |
+
+The default profile path on macOS is `~/Library/Application Support/TheoryBox/teacher_profile.json`. Profiles store the transcript, surfaces, active surface/exercise and progress. Writes are atomic (temp file + rename); malformed profiles fall back to a fresh profile. Tests and the simulator use an in-memory profile.
+
+## A2UI subset
+
+The wire shape follows the A2UI v0.9 foundation (`version: "v0.9"`, one surface operation per message). The implemented, documented subset is:
+
+```json
+{
+  "version": "v0.9",
+  "updateComponents": {
+    "surfaceId": "lesson-1",
+    "components": [
+      { "id": "root", "component": "Column", "children": ["title", "keyboard"] },
+      { "id": "title", "component": "Heading", "text": "Building a minor seventh chord" },
+      { "id": "keyboard", "component": "Piano", "highlightedNotes": ["C", "Eb", "G", "Bb"] }
+    ]
+  }
+}
+```
+
+Supported operations:
+
+- `createSurface { surfaceId, catalogId, theme?, sendDataModel? }` — catalog must be `"theorybox"`.
+- `updateComponents { surfaceId, components }` — insert or replace components by stable `id`.
+- `updateDataModel { surfaceId, path?, value? }` — JSON Pointer update; omitted `value` (or `null`) removes the key; path `/` replaces the root data model object.
+- `deleteSurface { surfaceId }` — removes a surface; the previous remaining surface becomes active.
+
+Updates are **atomic**: the candidate surface is cloned, merged, validated and only then committed. A rejected update leaves the working lesson untouched and returns the error to the agent/tool loop.
+
+Validation limits (`src/teacher/protocol.rs`):
+
+- non-empty surface; root component id `root` must exist and be `Column`, `Row` or `Card`;
+- unique component/surface/exercise ids (1–64 chars, ASCII alphanumeric plus `_ - .`);
+- max 200 components, 64 children per container, depth 16, 4 000 chars per literal string, 40 000 total text, 128 KiB data model, JSON depth 16;
+- every child must exist, no cycles, no unreachable components;
+- only registered component names and action names; action context at most 4 000 bytes;
+- data binding paths must be JSON Pointers starting with `/`;
+- music props are checked against the authoritative theory tables (note names, chord qualities, inversions, scales, intervals, progressions, playback notes, ear-training kinds).
+
+Not implemented from the broader A2UI spec: function calls (`{{ fn }}`), list templates, client capabilities negotiation, custom catalogs beyond `theorybox`, theme styling, and server/client error message envelopes. These are intentionally omitted from the initial subset.
+
+### Data bindings
+
+Text/number/bool fields accept either a literal or a binding object:
+
+```json
+{ "component": "Text", "text": { "path": "/lesson/step" } }
+```
+
+`updateDataModel` at `/lesson/step` updates every rendered binding on that surface. `Choice` supports `selected` and `bind`; `TextInput` supports `value`, `bind` and on-submit `action`.
+
+### Component catalogue
+
+General/layout: `Column`, `Row`, `Card`, `Divider`, `Heading`, `Text`, `Callout`, `Button`, `Choice`, `TextInput`, `Progress`, `Feedback`.
+
+Music theory: `Piano`, `Staff` (pitched notes, chord bars, or a complete scale), `ChordDiagram`, `ScaleDiagram`, `CircleOfFifths`, `Tonnetz`, `Playback`, and exercises `IntervalExercise`, `ChordExercise`, `ScaleExercise`, `ProgressionExercise`, `EarTrainingExercise`.
+
+Component schemas are generated from the Rust types with `schemars`; the `update_components` tool's JSON Schema is the full catalogue schema. `protocol::catalog_prompt()` gives the model a compact human-readable summary.
+
+### Actions
+
+A component may only reference a registered action name:
+
+`ask`, `continue`, `hint`, `next`, `play`, `retry`, `select`, `show_hint`, `skip`, `submit`.
+
+`hint`/`show_hint`, `retry`, `skip` and `play` have built-in local behaviour (`skip` still produces a semantic `ExerciseResult` for the teacher). Other actions are emitted as a client action event with resolved context and the current data model; if the teacher is waiting in `await_interaction`, the event wakes it, otherwise it starts a follow-up turn. A `play` action context may contain `notes`, `chords` and `stepMs`/`stepSecs`.
+
+## Local exercise engine
+
+Exercise specs are tagged with `type`:
+
+```json
+{ "type": "chord", "root": "C", "quality": "maj7", "inversion": 0, "show_hints": false }
+```
+
+Supported specs:
+
+- `chord` — `root`, `quality`, optional `inversion`; exact pitch-class match with requested bass.
+- `scale` — `root`, `scale`, optional `drill: "scale" | "degree"` and `degree`.
+- `interval` — `root`, `interval`, optional `direction: "above" | "below"`; checks pitch classes and lower-note direction.
+- `progression` — `key`, optional `mode`, `progression`/`progression_index`; plays built-in progressions chord by chord.
+- `ear_training` — `kind: "interval" | "chord_quality"`, optional `root` and `target`; multiple choice with a "Hear clip" control.
+
+All specs may include `show_hints` and `prompt`. Exercise components also accept `exerciseId` (defaults to the component id) and the runtime's `start_exercise` uses the same `exerciseId` so component state is matched by stable id.
+
+Every MIDI note event is evaluated locally. The engine records mistakes and returns a result shaped like:
+
+```json
+{
+  "exercise_id": "play-maj7",
+  "kind": "chord",
+  "status": "completed",
+  "expected": ["C", "E", "G", "B"],
+  "attempts": 2,
+  "elapsed_ms": 12400,
+  "mistakes": [
+    {
+      "played": ["C", "E", "G", "Bb"],
+      "unexpected": ["Bb"],
+      "missing": ["B"]
+    }
+  ]
+}
+```
+
+Statuses are `pending`, `completed` and `skipped`. Exercises support local Hint (toggle expected-note dots/details), Hear (demonstrate target via the synth), Retry and Skip. On completion or skip the UI sends only the structured `StudentEvent::ExerciseResult` to the runtime — never per-note inference calls.
+
+## Agent runtime and tools
+
+The runtime is built on Rig's agent runtime (`rig-agent`) and OpenCode Go provider (`rig-core`). Inference is spawned on a private Tokio runtime on a dedicated `theorybox-teacher` thread. Streaming text deltas, tool lifecycle, surfaces, exercise starts, playback and errors cross typed channels to the GPUI thread, which polls them on a 33 ms foreground task.
+
+Tools are registered as Rig dynamic typed tools with `schemars`-generated argument schemas:
+
+| Tool | Behaviour |
+| --- | --- |
+| `create_surface` | Validate/create a surface, emit protocol message to renderer |
+| `update_components` | Atomic validated component update; malformed payloads return actionable tool errors |
+| `update_data_model` | JSON Pointer data-model update/removal |
+| `delete_surface` | Delete a surface |
+| `start_exercise` | Validate and activate an exercise; emit `ExerciseStart` |
+| `await_interaction` | Async tool that suspends without consuming inference until a matching exercise result/action/text submission or timeout |
+| `get_exercise_results` | Read stored structured result(s) |
+| `play_music` | Convert notes/chords/progression to MIDI blocks and emit local playback |
+| `query_theory` | Authoritative answers for chord, scale, key, interval, Roman numeral, progression, circle of fifths |
+| `get_student_progress` | Historical counts, per-kind strengths/weaknesses, recurring unexpected/missing notes, recent results |
+
+### Lifecycle, cancellation and limits
+
+- Each user prompt starts a streaming Rig run. New user messages interrupt an in-flight turn; Cancel aborts it and returns the workspace to idle. `await_interaction` is aborted cleanly on cancellation.
+- `await_interaction` uses an in-memory interaction hub with a Tokio `Notify` queue. Tool future suspension costs no tokens and can also be woken by a surface action or text input so students can ask a question mid-exercise.
+- Turn budget is set by `max_turns`; invalid tool-call recovery and consecutive malformed-call limits are bounded (2 retries / 2 calls) and validation failures are reported as tool errors for the model to correct.
+- Provider/model errors surface as a failed turn + visible error entry; the runtime remains usable for later prompts and the offline explanation is used when no backend is available.
+- Streaming text, tool-started/finished activity, reset-on-retried-model-turn and final response are all surfaced as `AgentEvent`s.
+
+## Persistence and progress
+
+`TeacherProfile` (JSON) persists:
+
+- `conversation_id` (stable OpenCode Go session/cache key),
+- transcript entries (user, assistant and system interaction notes),
+- surface snapshots + active surface,
+- active exercise snapshot,
+- `StudentProgress`: completed/skipped counts, attempts, per-kind stats, recurring `unexpected:<note>` / `missing:<note>` counts, recent results (capped at 50).
+
+On startup the runtime loads the profile, reconstructs the surface store and simplified message history, emits a `Snapshot` to the renderer (restoring the lesson and chat) and injects a progress summary into the system prompt for personalisation. Exercise components restored from the lesson become active local exercises again. Because the teacher can read `get_student_progress` at any time, spaced repetition and practice plans are driven by the agent using the stored recurring mistakes rather than a separate scheduler.
+
+## Renderer notes
+
+- Lesson pane and chat pane sit side by side inside the existing main content area; the sidebar gains **AI Teacher** as the first mode.
+- The lesson pane scrolls independently (`ScrollHandle`), and the chat pane auto-scrolls to the newest message.
+- Chat input uses a tracked `FocusHandle`; while focused, keystrokes edit text instead of playing piano notes. `Enter` sends, `Escape` (or **⌨ Play on keys**) returns computer keys to the piano. Platform shortcuts such as `⌘Q` are not consumed. `TextInput` surface components share the same focused-input path.
+- `CircleOfFifths` reuses `src/circle.rs` through a clonable-closure overload so each component can own its selection. `Tonnetz` shows the current triad with clickable P/L/R transforms (reusing `Triad`/`Transform` semantics and audio). `Staff`, `Piano`, and diagrams reuse `staff.rs`, `piano.rs`, `theory.rs`, and `music.rs`.
+- The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button.
+
+## Testing
+
+- `cargo test` — protocol validation/atomicity/bindings/schema, exercise evaluation and mistakes, profile persistence and progress summaries, credential validation/Keychain-backend contract (with an injectable in-memory backend), deterministic Rig mock-agent lessons (including tool-driven lesson construction, `await_interaction` resumption, cancellation, invalid-payload recovery, progress restore, theory queries).
+- Simulator (`cargo run --features sim -- --sim sim-out`) — existing 23 steps plus:
+  - `24-teacher-fixture.png` — static JSON lesson fixture rendered through native components;
+  - `25-teacher-local-feedback.png` — wrong chord locally evaluated without inference (and scrolled exercise view);
+  - `26-teacher-agent-lesson.png` — scripted mock Rig agent constructs the comparison lesson through tools;
+  - `27-teacher-adaptive.png` — after Cmaj7 is completed, the agent updates the lesson to C7 and waits for the student;
+  - `28-teacher-lesson-complete.png` — final adapted explanation after C7 is completed;
+  - `29-teacher-credentials.png` — in-app OpenCode Go API-key panel (previewed without touching the real Keychain).
+- Neither unit tests nor the simulator require an API key or live inference. The scripted mock model runs the real Rig agent loop and real tool registry.
+
+Current intentionally scoped limits: the custom protocol subset above (no function-call expressions or list templates), simplified `Tonnetz` lesson card rather than embedding the full 820×445 explorer, and `Staff` supporting pitched notes/chord bars/scale rather than arbitrary multi-voice notation.

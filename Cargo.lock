@@ -7740,6 +7740,7 @@ dependencies = [
  "rig-agent",
  "rig-core",
  "schemars",
+ "security-framework",
  "serde",
  "serde_json",
  "tokio",

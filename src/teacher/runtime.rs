@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Teacher agent runtime.
 //!
 //! Owns the Rig agent lifecycle, tool registry, A2UI surface store, local
@@ -6,7 +7,6 @@
 //! channels, so inference and tool execution never block the UI thread.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,9 +17,9 @@ use rig_agent::tool::{DynamicTool, ToolExecutionError};
 use rig_agent::AgentBuilder;
 use rig_core::completion::GenerationOptions;
 use rig_core::message::Message;
+use rig_core::operation::Completion;
 use rig_core::streaming::{Item, StreamEvent};
 use rig_core::DynModel;
-use rig_core::operation::Completion;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,8 +49,12 @@ pub enum RuntimeCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StudentEvent {
-    ExerciseResult { result: ExerciseResult },
-    Action { action: ClientAction },
+    ExerciseResult {
+        result: ExerciseResult,
+    },
+    Action {
+        action: ClientAction,
+    },
     TextSubmitted {
         surface_id: String,
         component_id: String,
@@ -91,8 +95,13 @@ pub enum AgentEvent {
     TurnStarted,
     TextDelta(String),
     ResetStreaming,
-    ToolStarted { name: String },
-    ToolFinished { name: String, ok: bool },
+    ToolStarted {
+        name: String,
+    },
+    ToolFinished {
+        name: String,
+        ok: bool,
+    },
     Surface(ServerMessage),
     ExerciseStart {
         exercise_id: String,
@@ -260,9 +269,10 @@ fn rebuild_history(transcript: &[TranscriptEntry]) -> Vec<Message> {
         match entry.role {
             TranscriptRole::User => history.push(Message::user(entry.text.clone())),
             TranscriptRole::Assistant => history.push(Message::assistant(entry.text.clone())),
-            TranscriptRole::System => {
-                history.push(Message::user(format!("[student interaction] {}", entry.text)))
-            }
+            TranscriptRole::System => history.push(Message::user(format!(
+                "[student interaction] {}",
+                entry.text
+            ))),
         }
     }
     history
@@ -314,7 +324,10 @@ impl InteractionHub {
                     }
                 }
             }
-            if tokio::time::timeout_at(deadline, &mut notified).await.is_err() {
+            if tokio::time::timeout_at(deadline, &mut notified)
+                .await
+                .is_err()
+            {
                 return None;
             }
         }
@@ -340,11 +353,10 @@ pub fn spawn_live(config: RuntimeConfig) -> TeacherRuntimeHandle {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "glm-5.3".to_string());
     spawn_backend(config, move |shared, hub, sink, config| {
-        let client = rig_core::providers::opencode::go_from_env().map_err(|err| {
-            format!(
-                "OpenCode Go is unavailable ({err}). Set OPENCODE_API_KEY to enable live lessons."
-            )
+        let api_key = crate::teacher::credentials::api_key_for_runtime().ok_or_else(|| {
+            "OpenCode Go is not configured. Open AI Teacher → Key and save your API key (stored in the macOS Keychain), or set OPENCODE_API_KEY.".to_string()
         })?;
+        let client = rig_core::providers::opencode::go_new(api_key);
         let model = client.completion(model_name.clone());
         let backend = format!("OpenCode Go · {model_name}");
         let agent = build_agent(model, &config, shared, hub, sink);
@@ -554,7 +566,9 @@ async fn run_loop(
                 }
             }
         } else {
-            let Some(command) = cmd_rx.recv().await else { break };
+            let Some(command) = cmd_rx.recv().await else {
+                break;
+            };
             match command {
                 RuntimeCommand::Shutdown => break,
                 RuntimeCommand::Cancel => {
@@ -606,7 +620,9 @@ fn record_student_event(shared: &Arc<Mutex<SharedState>>, event: &StudentEvent) 
     if let StudentEvent::ExerciseResult { result } = event {
         let mut guard = shared.lock().unwrap();
         guard.progress.record(result);
-        guard.results.insert(result.exercise_id.clone(), result.clone());
+        guard
+            .results
+            .insert(result.exercise_id.clone(), result.clone());
         guard.save();
     }
 }
@@ -646,7 +662,9 @@ fn start_turn(
         if let Some(entry) = transcript_override {
             guard.transcript.push(entry);
         } else {
-            guard.transcript.push(TranscriptEntry::user(user_text.clone()));
+            guard
+                .transcript
+                .push(TranscriptEntry::user(user_text.clone()));
         }
         guard.save();
         (guard.history.clone(), guard.limits.clone())
@@ -673,13 +691,16 @@ async fn stream_turn(
         .prompt(user_text)
         .history(history)
         .max_turns(limits.max_turns)
+        .max_invalid_tool_call_retries(2)
+        .max_consecutive_malformed_tool_calls(Some(2))
         .stream();
     let mut streamed = String::new();
     let mut final_response = None;
     while let Some(item) = stream.next().await {
         match item {
             Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
-                text, ..
+                text,
+                ..
             }))) => {
                 streamed.push_str(&text);
                 sink.emit(AgentEvent::TextDelta(text));
@@ -1067,12 +1088,20 @@ struct QueryTheoryArgs {
     progression_index: Option<usize>,
 }
 
-fn tool_create_surface(env: ToolEnv, args: CreateSurfaceArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_create_surface(
+    env: ToolEnv,
+    args: CreateSurfaceArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
-        let catalog = args.catalog_id.unwrap_or_else(|| crate::teacher::protocol::CATALOG_ID.to_string());
+        let catalog = args
+            .catalog_id
+            .unwrap_or_else(|| crate::teacher::protocol::CATALOG_ID.to_string());
         let message = ServerMessage::create(args.surface_id.clone(), catalog);
         let mut guard = env.state.lock().unwrap();
-        let applied = guard.surfaces.apply(&message).map_err(|err| tool_err(err.to_string()))?;
+        let applied = guard
+            .surfaces
+            .apply(&message)
+            .map_err(|err| tool_err(err.to_string()))?;
         guard.save();
         drop(guard);
         env.sink.emit(AgentEvent::Surface(message));
@@ -1084,14 +1113,19 @@ fn tool_create_surface(env: ToolEnv, args: CreateSurfaceArgs) -> impl std::futur
     }
 }
 
-fn tool_update_components(env: ToolEnv, args: UpdateComponentsArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_update_components(
+    env: ToolEnv,
+    args: UpdateComponentsArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let message = ServerMessage::update_components(args.surface_id.clone(), args.components);
         let mut guard = env.state.lock().unwrap();
-        let applied = guard
-            .surfaces
-            .apply(&message)
-            .map_err(|err| tool_err(format!("A2UI validation failed ({}): {}", err.code, err.message)))?;
+        let applied = guard.surfaces.apply(&message).map_err(|err| {
+            tool_err(format!(
+                "A2UI validation failed ({}): {}",
+                err.code, err.message
+            ))
+        })?;
         guard.save();
         drop(guard);
         env.sink.emit(AgentEvent::Surface(message));
@@ -1103,11 +1137,18 @@ fn tool_update_components(env: ToolEnv, args: UpdateComponentsArgs) -> impl std:
     }
 }
 
-fn tool_update_data_model(env: ToolEnv, args: UpdateDataModelArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_update_data_model(
+    env: ToolEnv,
+    args: UpdateDataModelArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
-        let message = ServerMessage::update_data(args.surface_id.clone(), args.path.clone(), args.value);
+        let message =
+            ServerMessage::update_data(args.surface_id.clone(), args.path.clone(), args.value);
         let mut guard = env.state.lock().unwrap();
-        let applied = guard.surfaces.apply(&message).map_err(|err| tool_err(err.to_string()))?;
+        let applied = guard
+            .surfaces
+            .apply(&message)
+            .map_err(|err| tool_err(err.to_string()))?;
         guard.save();
         drop(guard);
         env.sink.emit(AgentEvent::Surface(message));
@@ -1119,11 +1160,17 @@ fn tool_update_data_model(env: ToolEnv, args: UpdateDataModelArgs) -> impl std::
     }
 }
 
-fn tool_delete_surface(env: ToolEnv, args: DeleteSurfaceArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_delete_surface(
+    env: ToolEnv,
+    args: DeleteSurfaceArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let message = ServerMessage::delete(args.surface_id.clone());
         let mut guard = env.state.lock().unwrap();
-        let applied = guard.surfaces.apply(&message).map_err(|err| tool_err(err.to_string()))?;
+        let applied = guard
+            .surfaces
+            .apply(&message)
+            .map_err(|err| tool_err(err.to_string()))?;
         guard.save();
         drop(guard);
         env.sink.emit(AgentEvent::Surface(message));
@@ -1131,7 +1178,10 @@ fn tool_delete_surface(env: ToolEnv, args: DeleteSurfaceArgs) -> impl std::futur
     }
 }
 
-fn tool_start_exercise(env: ToolEnv, args: StartExerciseArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_start_exercise(
+    env: ToolEnv,
+    args: StartExerciseArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         args.spec.validate().map_err(tool_err)?;
         // Validate by constructing the deterministic exercise once.
@@ -1161,19 +1211,28 @@ fn tool_start_exercise(env: ToolEnv, args: StartExerciseArgs) -> impl std::futur
     }
 }
 
-fn tool_await_interaction(env: ToolEnv, args: AwaitInteractionArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_await_interaction(
+    env: ToolEnv,
+    args: AwaitInteractionArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let timeout_secs = args
             .timeout_secs
             .unwrap_or(env.state.lock().unwrap().limits.await_timeout_secs)
             .clamp(1, 900);
-        env.sink.emit(AgentEvent::Status(AgentStatus::WaitingForStudent));
+        env.sink
+            .emit(AgentEvent::Status(AgentStatus::WaitingForStudent));
         let exercise_filter = args.exercise_id.clone();
         let event = env
             .hub
             .wait_matching(
                 move |event| match &exercise_filter {
-                    Some(id) => event.exercise_id() == Some(id.as_str()),
+                    Some(id) => match event {
+                        // Surface actions/input are meaningful interruptions too,
+                        // so the teacher can answer a question mid-exercise.
+                        StudentEvent::ExerciseResult { result } => result.exercise_id == *id,
+                        StudentEvent::Action { .. } | StudentEvent::TextSubmitted { .. } => true,
+                    },
                     None => true,
                 },
                 Duration::from_secs(timeout_secs),
@@ -1194,7 +1253,10 @@ fn tool_await_interaction(env: ToolEnv, args: AwaitInteractionArgs) -> impl std:
     }
 }
 
-fn tool_get_exercise_results(env: ToolEnv, args: GetExerciseResultsArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_get_exercise_results(
+    env: ToolEnv,
+    args: GetExerciseResultsArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let guard = env.state.lock().unwrap();
         if let Some(id) = args.exercise_id {
@@ -1208,22 +1270,30 @@ fn tool_get_exercise_results(env: ToolEnv, args: GetExerciseResultsArgs) -> impl
             });
         }
         let results: Vec<&ExerciseResult> = guard.results.values().collect();
-        let active = guard.active_exercise.as_ref().map(|a| json!({
-            "exercise_id": a.exercise_id,
-            "spec": a.spec,
-            "has_result": guard.results.contains_key(&a.exercise_id)
-        }));
+        let active = guard.active_exercise.as_ref().map(|a| {
+            json!({
+                "exercise_id": a.exercise_id,
+                "spec": a.spec,
+                "has_result": guard.results.contains_key(&a.exercise_id)
+            })
+        });
         Ok(json!({"ok": true, "results": results, "active": active}))
     }
 }
 
-fn tool_play_music(env: ToolEnv, args: PlayMusicArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_play_music(
+    env: ToolEnv,
+    args: PlayMusicArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let blocks = if let Some(prog) = &args.progression {
-            let root = prog.root.as_deref().or(prog.key.as_deref()).ok_or_else(|| {
-                tool_err("progression playback needs 'key' or 'root'")
-            })?;
-            let root_pc = music::tonic_pc(root).ok_or_else(|| tool_err(format!("invalid key '{root}'")))?;
+            let root = prog
+                .root
+                .as_deref()
+                .or(prog.key.as_deref())
+                .ok_or_else(|| tool_err("progression playback needs 'key' or 'root'"))?;
+            let root_pc =
+                music::tonic_pc(root).ok_or_else(|| tool_err(format!("invalid key '{root}'")))?;
             let mode = match prog.mode.as_deref().unwrap_or("major") {
                 "major" => theory::Mode::Major,
                 "minor" => theory::Mode::Minor,
@@ -1253,7 +1323,9 @@ fn tool_play_music(env: ToolEnv, args: PlayMusicArgs) -> impl std::future::Futur
             blocks
         };
         if blocks.len() > 64 || blocks.iter().any(|b| b.len() > 8 || b.is_empty()) {
-            return Err(tool_err("play_music is too large or has an empty chord block"));
+            return Err(tool_err(
+                "play_music is too large or has an empty chord block",
+            ));
         }
         let step_secs = if let Some(ms) = args.step_ms {
             (ms as f32 / 1000.0).clamp(0.05, 5.0)
@@ -1276,17 +1348,32 @@ fn tool_play_music(env: ToolEnv, args: PlayMusicArgs) -> impl std::future::Futur
     }
 }
 
-fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
-    async move {
+fn tool_query_theory(
+    _env: ToolEnv,
+    args: QueryTheoryArgs,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+    async move { query_theory_impl(args) }
+}
+
+fn query_theory_impl(args: QueryTheoryArgs) -> Result<Value, ToolExecutionError> {
+    {
         let kind = args.kind.trim().to_ascii_lowercase();
         match kind.as_str() {
             "chord" => {
-                let root = args.root.as_deref().ok_or_else(|| tool_err("chord query needs root"))?;
-                let quality = args.quality.as_deref().ok_or_else(|| tool_err("chord query needs quality"))?;
-                let q = music::quality_index(quality).ok_or_else(|| tool_err(format!("unknown quality '{quality}'")))?;
-                let root_pc = music::note_pc(root).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
-                let (pcs, names, name) = music::chord_info(root, q)
-                    .ok_or_else(|| tool_err("invalid chord"))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .ok_or_else(|| tool_err("chord query needs root"))?;
+                let quality = args
+                    .quality
+                    .as_deref()
+                    .ok_or_else(|| tool_err("chord query needs quality"))?;
+                let q = music::quality_index(quality)
+                    .ok_or_else(|| tool_err(format!("unknown quality '{quality}'")))?;
+                let root_pc = music::note_pc(root)
+                    .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
+                let (pcs, names, name) =
+                    music::chord_info(root, q).ok_or_else(|| tool_err("invalid chord"))?;
                 let quality_info = &QUALITIES[q];
                 let intervals: Vec<u8> = quality_info.intervals.to_vec();
                 Ok(json!({
@@ -1304,12 +1391,21 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
                 }))
             }
             "scale" => {
-                let root = args.root.as_deref().ok_or_else(|| tool_err("scale query needs root"))?;
-                let scale_name = args.scale.as_deref().ok_or_else(|| tool_err("scale query needs scale"))?;
-                let si = music::scale_index(scale_name).ok_or_else(|| tool_err(format!("unknown scale '{scale_name}'")))?;
-                let root_pc = music::note_pc(root).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .ok_or_else(|| tool_err("scale query needs root"))?;
+                let scale_name = args
+                    .scale
+                    .as_deref()
+                    .ok_or_else(|| tool_err("scale query needs scale"))?;
+                let si = music::scale_index(scale_name)
+                    .ok_or_else(|| tool_err(format!("unknown scale '{scale_name}'")))?;
+                let root_pc = music::note_pc(root)
+                    .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
                 let scale = &theory::SCALES[si];
-                let (scale_root, notes) = music::scale_info(root, si).ok_or_else(|| tool_err("invalid scale"))?;
+                let (scale_root, notes) =
+                    music::scale_info(root, si).ok_or_else(|| tool_err("invalid scale"))?;
                 Ok(json!({
                     "kind": "scale",
                     "root": scale_root,
@@ -1321,14 +1417,20 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
                 }))
             }
             "key" => {
-                let root = args.root.as_deref().or(args.key.as_deref()).ok_or_else(|| tool_err("key query needs root"))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .or(args.key.as_deref())
+                    .ok_or_else(|| tool_err("key query needs root"))?;
                 let mode = match args.mode.as_deref().unwrap_or("major") {
                     "major" => theory::Mode::Major,
                     "minor" => theory::Mode::Minor,
                     other => return Err(tool_err(format!("invalid mode '{other}'"))),
                 };
                 let key = Key {
-                    tonic: music::tonic_pc(root).or_else(|| music::note_pc(root)).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?,
+                    tonic: music::tonic_pc(root)
+                        .or_else(|| music::note_pc(root))
+                        .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?,
                     mode,
                 };
                 let chords: Vec<Value> = (0..7)
@@ -1348,11 +1450,20 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
                 }))
             }
             "interval" => {
-                let root = args.root.as_deref().ok_or_else(|| tool_err("interval query needs root"))?;
-                let interval_name = args.interval.as_deref().ok_or_else(|| tool_err("interval query needs interval"))?;
-                let root_pc = music::note_pc(root).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
-                let i = music::interval_index(interval_name).ok_or_else(|| tool_err(format!("unknown interval '{interval_name}'")))?;
-                let (name, semitones) = music::interval(i).ok_or_else(|| tool_err("invalid interval"))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .ok_or_else(|| tool_err("interval query needs root"))?;
+                let interval_name = args
+                    .interval
+                    .as_deref()
+                    .ok_or_else(|| tool_err("interval query needs interval"))?;
+                let root_pc = music::note_pc(root)
+                    .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
+                let i = music::interval_index(interval_name)
+                    .ok_or_else(|| tool_err(format!("unknown interval '{interval_name}'")))?;
+                let (name, semitones) =
+                    music::interval(i).ok_or_else(|| tool_err("invalid interval"))?;
                 let up = args.direction.as_deref() != Some("below");
                 let target_pc = if up {
                     (root_pc + semitones) % 12
@@ -1378,13 +1489,19 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
                 }))
             }
             "roman" => {
-                let root = args.root.as_deref().or(args.key.as_deref()).ok_or_else(|| tool_err("roman query needs root/key"))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .or(args.key.as_deref())
+                    .ok_or_else(|| tool_err("roman query needs root/key"))?;
                 let mode = match args.mode.as_deref().unwrap_or("major") {
                     "major" => theory::Mode::Major,
                     "minor" => theory::Mode::Minor,
                     other => return Err(tool_err(format!("invalid mode '{other}'"))),
                 };
-                let tonic = music::tonic_pc(root).or_else(|| music::note_pc(root)).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
+                let tonic = music::tonic_pc(root)
+                    .or_else(|| music::note_pc(root))
+                    .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
                 let degree = args.degree.unwrap_or(1);
                 if !(1..=7).contains(&degree) {
                     return Err(tool_err("degree must be 1-7"));
@@ -1402,15 +1519,25 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
                 }))
             }
             "progression" => {
-                let root = args.root.as_deref().or(args.key.as_deref()).ok_or_else(|| tool_err("progression query needs root/key"))?;
+                let root = args
+                    .root
+                    .as_deref()
+                    .or(args.key.as_deref())
+                    .ok_or_else(|| tool_err("progression query needs root/key"))?;
                 let mode = match args.mode.as_deref().unwrap_or("major") {
                     "major" => theory::Mode::Major,
                     "minor" => theory::Mode::Minor,
                     other => return Err(tool_err(format!("invalid mode '{other}'"))),
                 };
-                let tonic = music::tonic_pc(root).or_else(|| music::note_pc(root)).ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
-                let index = music::progression_index(mode, args.progression.as_deref().unwrap_or(""), args.progression_index)
-                    .ok_or_else(|| tool_err("unknown progression"))?;
+                let tonic = music::tonic_pc(root)
+                    .or_else(|| music::note_pc(root))
+                    .ok_or_else(|| tool_err(format!("invalid root '{root}'")))?;
+                let index = music::progression_index(
+                    mode,
+                    args.progression.as_deref().unwrap_or(""),
+                    args.progression_index,
+                )
+                .ok_or_else(|| tool_err("unknown progression"))?;
                 let key = Key { tonic, mode };
                 let progression = &theory::progressions_for(mode)[index];
                 let chords: Vec<Value> = progression
@@ -1445,7 +1572,9 @@ fn tool_query_theory(_env: ToolEnv, args: QueryTheoryArgs) -> impl std::future::
     }
 }
 
-fn tool_get_student_progress(env: ToolEnv) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
+fn tool_get_student_progress(
+    env: ToolEnv,
+) -> impl std::future::Future<Output = Result<Value, ToolExecutionError>> {
     async move {
         let guard = env.state.lock().unwrap();
         Ok(guard.progress.summary())
@@ -1486,27 +1615,22 @@ pub mod mock {
         events.push(MockStreamEvent::final_response_with_default_usage());
         events
     }
-
-    /// A turn with text followed by tool calls (e.g. explanation + lesson build).
-    pub fn text_and_tools_turn(text: &str, calls: Vec<(&str, Value)>) -> Vec<MockStreamEvent> {
-        let mut events = vec![MockStreamEvent::text(text)];
-        for (i, (name, args)) in calls.into_iter().enumerate() {
-            events.push(MockStreamEvent::tool_call(format!("call_{name}_{i}"), name, args));
-        }
-        events.push(MockStreamEvent::final_response_with_default_usage());
-        events
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::mock::{text_turn, tool_turn};
     use super::*;
+    use crate::midi::MidiEvent;
     use crate::teacher::exercise::{Exercise, ExerciseStatus};
     use crate::teacher::protocol::{ComponentSpec, DynamicString};
-    use crate::midi::MidiEvent;
+    use std::path::PathBuf;
 
-    fn recv_until<F>(handle: &TeacherRuntimeHandle, timeout: Duration, mut pred: F) -> Vec<AgentEvent>
+    fn recv_until<F>(
+        handle: &TeacherRuntimeHandle,
+        timeout: Duration,
+        mut pred: F,
+    ) -> Vec<AgentEvent>
     where
         F: FnMut(&AgentEvent) -> bool,
     {
@@ -1577,13 +1701,19 @@ mod tests {
         )
         .unwrap();
         for note in [60u8, 64, 67, 70] {
-            ex.handle_midi(MidiEvent::NoteOn { note, velocity: 100 });
+            ex.handle_midi(MidiEvent::NoteOn {
+                note,
+                velocity: 100,
+            });
         }
         for note in [60u8, 64, 67, 70] {
             ex.handle_midi(MidiEvent::NoteOff { note });
         }
         for note in [60u8, 64, 67, 71] {
-            ex.handle_midi(MidiEvent::NoteOn { note, velocity: 100 });
+            ex.handle_midi(MidiEvent::NoteOn {
+                note,
+                velocity: 100,
+            });
         }
         assert_eq!(ex.status(), ExerciseStatus::Completed);
         ex.result()
@@ -1594,12 +1724,18 @@ mod tests {
         let lesson = lesson_components();
         let script = vec![
             tool_turn(vec![
-                ("create_surface", json!({"surfaceId": "lesson-1", "catalogId": "theorybox"})),
+                (
+                    "create_surface",
+                    json!({"surfaceId": "lesson-1", "catalogId": "theorybox"}),
+                ),
                 (
                     "update_components",
                     json!({"surfaceId": "lesson-1", "components": lesson}),
                 ),
-                ("play_music", json!({"chords": [["C4","E4","G4","B4"], ["C4","E4","G4","Bb4"]], "stepMs": 700})),
+                (
+                    "play_music",
+                    json!({"chords": [["C4","E4","G4","B4"], ["C4","E4","G4","Bb4"]], "stepMs": 700}),
+                ),
                 (
                     "start_exercise",
                     json!({
@@ -1609,29 +1745,54 @@ mod tests {
                         "spec": {"type": "chord", "root": "C", "quality": "maj7", "show_hints": true}
                     }),
                 ),
-                ("await_interaction", json!({"exerciseId": "exercise", "timeoutSecs": 10})),
+                (
+                    "await_interaction",
+                    json!({"exerciseId": "exercise", "timeoutSecs": 10}),
+                ),
             ]),
-            text_turn("You played Bb instead of B. The B natural is what makes it a major seventh chord."),
+            text_turn(
+                "You played Bb instead of B. The B natural is what makes it a major seventh chord.",
+            ),
         ];
         let handle = spawn_mock(script, RuntimeConfig::ephemeral());
-        let snapshot = recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
-        assert!(snapshot.iter().any(|e| matches!(e, AgentEvent::Snapshot(s) if s.backend.contains("mock"))));
+        let snapshot = recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
+        assert!(snapshot
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Snapshot(s) if s.backend.contains("mock"))));
 
-        handle.send_message("Teach me the difference between a major seventh and a dominant seventh chord.");
+        handle.send_message(
+            "Teach me the difference between a major seventh and a dominant seventh chord.",
+        );
         let events = recv_until(&handle, Duration::from_secs(5), |e| {
             matches!(e, AgentEvent::Status(AgentStatus::WaitingForStudent))
         });
         assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnStarted)));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::Surface(ServerMessage { update_components: Some(_), .. }))));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Surface(ServerMessage {
+                update_components: Some(_),
+                ..
+            })
+        )));
         assert!(events.iter().any(|e| matches!(e, AgentEvent::ExerciseStart { exercise_id, .. } if exercise_id == "exercise")));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::PlayMusic { blocks, .. } if blocks.len() == 2)));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolStarted { name } if name == "await_interaction")));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PlayMusic { blocks, .. } if blocks.len() == 2)));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolStarted { name } if name == "await_interaction")));
 
         // Simulate the student completing the local exercise with a wrong
         // first attempt. Only the semantic result is sent to the agent.
         let result = completed_chord_result();
-        handle.send_student(StudentEvent::ExerciseResult { result: result.clone() });
-        let events = recv_until(&handle, Duration::from_secs(5), |e| matches!(e, AgentEvent::TurnCompleted));
+        handle.send_student(StudentEvent::ExerciseResult {
+            result: result.clone(),
+        });
+        let events = recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
         let text: String = events
             .iter()
             .filter_map(|e| match e {
@@ -1650,7 +1811,9 @@ mod tests {
         let events = recv_until(&handle, Duration::from_secs(5), |e| {
             matches!(e, AgentEvent::TurnFailed(_) | AgentEvent::TurnCompleted)
         });
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFailed(_))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TurnFailed(_))));
         handle.shutdown();
     }
 
@@ -1660,7 +1823,10 @@ mod tests {
         let script = vec![
             // First attempt: root points at a missing child.
             tool_turn(vec![
-                ("create_surface", json!({"surfaceId": "s", "catalogId": "theorybox"})),
+                (
+                    "create_surface",
+                    json!({"surfaceId": "s", "catalogId": "theorybox"}),
+                ),
                 (
                     "update_components",
                     json!({"surfaceId": "s", "components": [
@@ -1668,14 +1834,21 @@ mod tests {
                     ]}),
                 ),
                 // Recovery in the same tool batch: valid components applied atomically.
-                ("update_components", json!({"surfaceId": "s", "components": lesson})),
+                (
+                    "update_components",
+                    json!({"surfaceId": "s", "components": lesson}),
+                ),
             ]),
             text_turn("Lesson ready."),
         ];
         let handle = spawn_mock(script, RuntimeConfig::ephemeral());
-        recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
+        recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
         handle.send_message("Teach me");
-        let events = recv_until(&handle, Duration::from_secs(5), |e| matches!(e, AgentEvent::TurnCompleted));
+        let events = recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
         assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: false } if name == "update_components")));
         assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: true } if name == "update_components")));
         let surface_updates: Vec<_> = events
@@ -1694,7 +1867,10 @@ mod tests {
     fn cancellation_stops_waiting_turn_and_runtime_accepts_next_prompt() {
         let script = vec![
             tool_turn(vec![
-                ("create_surface", json!({"surfaceId": "s", "catalogId": "theorybox"})),
+                (
+                    "create_surface",
+                    json!({"surfaceId": "s", "catalogId": "theorybox"}),
+                ),
                 (
                     "start_exercise",
                     json!({
@@ -1702,20 +1878,31 @@ mod tests {
                         "spec": {"type": "chord", "root": "C", "quality": "maj7"}
                     }),
                 ),
-                ("await_interaction", json!({"exerciseId": "ex", "timeoutSecs": 30})),
+                (
+                    "await_interaction",
+                    json!({"exerciseId": "ex", "timeoutSecs": 30}),
+                ),
             ]),
             text_turn("Back again — let's try something else."),
         ];
         let handle = spawn_mock(script, RuntimeConfig::ephemeral());
-        recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
+        recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
         handle.send_message("Start a lesson");
-        recv_until(&handle, Duration::from_secs(5), |e| matches!(e, AgentEvent::Status(AgentStatus::WaitingForStudent)));
+        recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::Status(AgentStatus::WaitingForStudent))
+        });
         handle.cancel();
-        let events = recv_until(&handle, Duration::from_secs(3), |e| matches!(e, AgentEvent::Cancelled));
+        let events = recv_until(&handle, Duration::from_secs(3), |e| {
+            matches!(e, AgentEvent::Cancelled)
+        });
         assert!(events.iter().any(|e| matches!(e, AgentEvent::Cancelled)));
         // Next prompt uses the next scripted model turn cleanly.
         handle.send_message("Actually, explain cadences.");
-        let events = recv_until(&handle, Duration::from_secs(5), |e| matches!(e, AgentEvent::TurnCompleted));
+        let events = recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
         let text: String = events
             .iter()
             .filter_map(|e| match e {
@@ -1737,8 +1924,14 @@ mod tests {
         let lesson = lesson_components();
         let script = vec![
             tool_turn(vec![
-                ("create_surface", json!({"surfaceId": "saved", "catalogId": "theorybox"})),
-                ("update_components", json!({"surfaceId": "saved", "components": lesson})),
+                (
+                    "create_surface",
+                    json!({"surfaceId": "saved", "catalogId": "theorybox"}),
+                ),
+                (
+                    "update_components",
+                    json!({"surfaceId": "saved", "components": lesson}),
+                ),
             ]),
             text_turn("Saved lesson."),
         ];
@@ -1750,9 +1943,13 @@ mod tests {
             await_timeout_secs: 10,
         };
         let handle = spawn_mock(script, config);
-        recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
+        recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
         handle.send_message("Save this lesson");
-        recv_until(&handle, Duration::from_secs(5), |e| matches!(e, AgentEvent::TurnCompleted));
+        recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
         handle.shutdown();
         std::thread::sleep(Duration::from_millis(100));
 
@@ -1764,7 +1961,9 @@ mod tests {
             await_timeout_secs: 10,
         };
         let handle = spawn_mock(vec![text_turn("Resumed.")], restore_config);
-        let events = recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
+        let events = recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
         let snapshot = events
             .into_iter()
             .find_map(|e| match e {
@@ -1775,19 +1974,29 @@ mod tests {
         assert_eq!(snapshot.surfaces.len(), 1);
         assert_eq!(snapshot.surfaces[0].id, "saved");
         assert_eq!(snapshot.surfaces[0].components.len(), 4);
-        assert!(snapshot.transcript.iter().any(|e| e.text == "Saved lesson."));
+        assert!(snapshot
+            .transcript
+            .iter()
+            .any(|e| e.text == "Saved lesson."));
         handle.shutdown();
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn offline_runtime_explains_missing_key_without_inference() {
-        let handle = spawn_backend(RuntimeConfig::ephemeral(), |_shared, _hub, _sink, _config| {
-            Err("OpenCode Go is unavailable (OPENCODE_API_KEY is not set). Set OPENCODE_API_KEY to enable live lessons.".into())
+        let handle = spawn_backend(
+            RuntimeConfig::ephemeral(),
+            |_shared, _hub, _sink, _config| {
+                Err("OpenCode Go is unavailable (OPENCODE_API_KEY is not set). Set OPENCODE_API_KEY to enable live lessons.".into())
+            },
+        );
+        recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
         });
-        recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::Snapshot(_)));
         handle.send_message("Hello");
-        let events = recv_until(&handle, Duration::from_secs(2), |e| matches!(e, AgentEvent::TurnCompleted));
+        let events = recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
         let text: String = events
             .iter()
             .filter_map(|e| match e {
@@ -1797,5 +2006,93 @@ mod tests {
             .collect();
         assert!(text.contains("OPENCODE_API_KEY"));
         handle.shutdown();
+    }
+
+    #[test]
+    fn theory_queries_are_authoritative() {
+        let chord = query_theory_impl(QueryTheoryArgs {
+            kind: "chord".into(),
+            root: Some("C".into()),
+            key: None,
+            quality: Some("m7".into()),
+            scale: None,
+            mode: None,
+            interval: None,
+            direction: None,
+            degree: None,
+            progression: None,
+            progression_index: None,
+        })
+        .unwrap();
+        assert_eq!(chord["name"], "Cm7");
+        assert_eq!(chord["notes"], json!(["C", "Eb", "G", "Bb"]));
+        assert_eq!(chord["formula"], json!(["1", "♭3", "5", "♭7"]));
+
+        let interval = query_theory_impl(QueryTheoryArgs {
+            kind: "interval".into(),
+            root: Some("C".into()),
+            key: None,
+            quality: None,
+            scale: None,
+            mode: None,
+            interval: Some("Major 3rd".into()),
+            direction: Some("below".into()),
+            degree: None,
+            progression: None,
+            progression_index: None,
+        })
+        .unwrap();
+        assert_eq!(interval["target"], "G#");
+        assert_eq!(interval["notes_low_to_high"], json!(["G#", "C"]));
+
+        let progression = query_theory_impl(QueryTheoryArgs {
+            kind: "progression".into(),
+            root: Some("Bb".into()),
+            key: None,
+            quality: None,
+            scale: None,
+            mode: Some("major".into()),
+            interval: None,
+            direction: None,
+            degree: None,
+            progression: Some("ii-V-I".into()),
+            progression_index: None,
+        })
+        .unwrap();
+        assert_eq!(progression["chords"][0]["name"], "Cm7");
+        assert_eq!(progression["chords"][2]["name"], "Bbmaj7");
+
+        let roman = query_theory_impl(QueryTheoryArgs {
+            kind: "roman".into(),
+            root: None,
+            key: Some("A".into()),
+            quality: None,
+            scale: None,
+            mode: Some("minor".into()),
+            interval: None,
+            direction: None,
+            degree: Some(5),
+            progression: None,
+            progression_index: None,
+        })
+        .unwrap();
+        assert_eq!(roman["roman"], "V");
+        assert_eq!(roman["name"], "E7");
+        assert_eq!(roman["notes"], json!(["E", "G#", "B", "D"]));
+
+        assert!(query_theory_impl(QueryTheoryArgs {
+            kind: "nonsense".into(),
+            root: None,
+            key: None,
+            quality: None,
+            scale: None,
+            mode: None,
+            interval: None,
+            direction: None,
+            degree: None,
+            progression: None,
+            progression_index: None,
+        })
+        .is_err());
     }
 }

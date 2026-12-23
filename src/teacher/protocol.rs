@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! A2UI v0.9 subset adapted to TheoryBox's native component catalogue.
 //!
 //! The protocol layer is deliberately free of GPUI and inference types. It
@@ -124,7 +125,11 @@ impl ServerMessage {
         message
     }
 
-    pub fn update_data(surface_id: impl Into<String>, path: Option<String>, value: Option<Value>) -> Self {
+    pub fn update_data(
+        surface_id: impl Into<String>,
+        path: Option<String>,
+        value: Option<Value>,
+    ) -> Self {
         let mut message = Self::new();
         message.update_data_model = Some(UpdateDataModel {
             surface_id: surface_id.into(),
@@ -152,7 +157,11 @@ pub struct CreateSurface {
     pub catalog_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<Value>,
-    #[serde(rename = "sendDataModel", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "sendDataModel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub send_data_model: Option<bool>,
 }
 
@@ -281,7 +290,9 @@ impl DynamicBool {
     pub fn resolve(&self, data: &Value) -> Option<bool> {
         match self {
             Self::Bool(v) => Some(*v),
-            Self::Binding(binding) => resolve_pointer(data, &binding.path).and_then(|v| v.as_bool()),
+            Self::Binding(binding) => {
+                resolve_pointer(data, &binding.path).and_then(|v| v.as_bool())
+            }
         }
     }
 }
@@ -352,7 +363,9 @@ impl ActionDef {
             ));
         }
         if let Some(context) = &self.context {
-            let bytes = serde_json::to_vec(context).map(|v| v.len()).unwrap_or(usize::MAX);
+            let bytes = serde_json::to_vec(context)
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX);
             if bytes > MAX_ACTION_CONTEXT_BYTES {
                 return Err(ProtocolError::new(
                     "VALUE_TOO_LARGE",
@@ -567,7 +580,11 @@ pub enum ComponentSpec {
         direction: Option<String>,
         #[serde(rename = "showHints", default, skip_serializing_if = "Option::is_none")]
         show_hints: Option<bool>,
-        #[serde(rename = "exerciseId", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "exerciseId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         exercise_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -579,7 +596,11 @@ pub enum ComponentSpec {
         inversion: Option<usize>,
         #[serde(rename = "showHints", default, skip_serializing_if = "Option::is_none")]
         show_hints: Option<bool>,
-        #[serde(rename = "exerciseId", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "exerciseId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         exercise_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -594,7 +615,11 @@ pub enum ComponentSpec {
         degree: Option<usize>,
         #[serde(rename = "showHints", default, skip_serializing_if = "Option::is_none")]
         show_hints: Option<bool>,
-        #[serde(rename = "exerciseId", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "exerciseId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         exercise_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -606,11 +631,19 @@ pub enum ComponentSpec {
         mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         progression: Option<String>,
-        #[serde(rename = "progressionIndex", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "progressionIndex",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         progression_index: Option<usize>,
         #[serde(rename = "showHints", default, skip_serializing_if = "Option::is_none")]
         show_hints: Option<bool>,
-        #[serde(rename = "exerciseId", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "exerciseId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         exercise_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -625,7 +658,11 @@ pub enum ComponentSpec {
         target: Option<String>,
         #[serde(rename = "showHints", default, skip_serializing_if = "Option::is_none")]
         show_hints: Option<bool>,
-        #[serde(rename = "exerciseId", default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "exerciseId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         exercise_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -863,7 +900,10 @@ impl SurfaceStore {
         }
         if let Some(theme) = &create.theme {
             if json_depth(theme) > MAX_JSON_DEPTH {
-                return Err(ProtocolError::new("TOO_COMPLEX", "theme is nested too deeply"));
+                return Err(ProtocolError::new(
+                    "TOO_COMPLEX",
+                    "theme is nested too deeply",
+                ));
             }
         }
         let mut surface = Surface::new(create.surface_id.clone(), create.catalog_id.clone());
@@ -877,7 +917,10 @@ impl SurfaceStore {
         })
     }
 
-    fn apply_components(&mut self, update: &UpdateComponents) -> Result<AppliedUpdate, ProtocolError> {
+    fn apply_components(
+        &mut self,
+        update: &UpdateComponents,
+    ) -> Result<AppliedUpdate, ProtocolError> {
         validate_surface_id(&update.surface_id)?;
         if update.components.is_empty() {
             return Err(ProtocolError::new(
@@ -885,16 +928,27 @@ impl SurfaceStore {
                 "updateComponents requires at least one component",
             ));
         }
-        let surface = self.surfaces.iter_mut().find(|s| s.id == update.surface_id).ok_or_else(|| {
-            ProtocolError::new(
-                "SURFACE_NOT_FOUND",
-                format!("surface '{}' does not exist; call create_surface first", update.surface_id),
-            )
-        })?;
+        let surface = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.id == update.surface_id)
+            .ok_or_else(|| {
+                ProtocolError::new(
+                    "SURFACE_NOT_FOUND",
+                    format!(
+                        "surface '{}' does not exist; call create_surface first",
+                        update.surface_id
+                    ),
+                )
+            })?;
         let mut candidate = surface.clone();
         for component in &update.components {
             validate_component_id(&component.id)?;
-            if let Some(slot) = candidate.components.iter_mut().find(|c| c.id == component.id) {
+            if let Some(slot) = candidate
+                .components
+                .iter_mut()
+                .find(|c| c.id == component.id)
+            {
                 *slot = component.clone();
             } else {
                 candidate.components.push(component.clone());
@@ -912,12 +966,16 @@ impl SurfaceStore {
 
     fn apply_data(&mut self, update: &UpdateDataModel) -> Result<AppliedUpdate, ProtocolError> {
         validate_surface_id(&update.surface_id)?;
-        let surface = self.surfaces.iter_mut().find(|s| s.id == update.surface_id).ok_or_else(|| {
-            ProtocolError::new(
-                "SURFACE_NOT_FOUND",
-                format!("surface '{}' does not exist", update.surface_id),
-            )
-        })?;
+        let surface = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.id == update.surface_id)
+            .ok_or_else(|| {
+                ProtocolError::new(
+                    "SURFACE_NOT_FOUND",
+                    format!("surface '{}' does not exist", update.surface_id),
+                )
+            })?;
         let mut data = surface.data_model.clone();
         let path = update.path.as_deref().unwrap_or("/");
         if path.is_empty() || path == "/" {
@@ -963,10 +1021,7 @@ impl SurfaceStore {
             })?;
         self.surfaces.remove(index);
         if self.active_surface.as_deref() == Some(delete.surface_id.as_str()) {
-            self.active_surface = self
-                .surfaces
-                .last()
-                .map(|s| s.id.clone());
+            self.active_surface = self.surfaces.last().map(|s| s.id.clone());
         }
         Ok(AppliedUpdate {
             surface_id: delete.surface_id.clone(),
@@ -1010,7 +1065,10 @@ fn validate_identifier(id: &str, what: &str) -> Result<(), ProtocolError> {
 /// Validate a complete surface tree and all catalogue props.
 pub fn validate_surface(surface: &Surface) -> Result<(), ProtocolError> {
     if surface.catalog_id != CATALOG_ID {
-        return Err(ProtocolError::new("UNKNOWN_CATALOG", "surface uses an unknown catalog"));
+        return Err(ProtocolError::new(
+            "UNKNOWN_CATALOG",
+            "surface uses an unknown catalog",
+        ));
     }
     if surface.components.is_empty() {
         return Err(ProtocolError::new(
@@ -1021,7 +1079,10 @@ pub fn validate_surface(surface: &Surface) -> Result<(), ProtocolError> {
     if surface.components.len() > MAX_COMPONENTS {
         return Err(ProtocolError::new(
             "TOO_COMPLEX",
-            format!("surface has {} components; limit is {MAX_COMPONENTS}", surface.components.len()),
+            format!(
+                "surface has {} components; limit is {MAX_COMPONENTS}",
+                surface.components.len()
+            ),
         ));
     }
     validate_data_model(&surface.data_model)?;
@@ -1088,9 +1149,9 @@ pub fn validate_surface(surface: &Surface) -> Result<(), ProtocolError> {
             return Ok(());
         }
         visiting.insert(id);
-        let component = map
-            .get(id)
-            .ok_or_else(|| ProtocolError::new("UNKNOWN_CHILD", format!("unknown child component '{id}'")))?;
+        let component = map.get(id).ok_or_else(|| {
+            ProtocolError::new("UNKNOWN_CHILD", format!("unknown child component '{id}'"))
+        })?;
         if !component.is_container() && !component.children().is_empty() {
             return Err(ProtocolError::new(
                 "INVALID_CHILDREN",
@@ -1116,7 +1177,10 @@ pub fn validate_surface(surface: &Surface) -> Result<(), ProtocolError> {
             .collect();
         return Err(ProtocolError::new(
             "UNREACHABLE_COMPONENT",
-            format!("components not reachable from root: {}", unreachable.join(", ")),
+            format!(
+                "components not reachable from root: {}",
+                unreachable.join(", ")
+            ),
         ));
     }
     Ok(())
@@ -1134,8 +1198,15 @@ fn component_text_len(component: &Component) -> usize {
         Text { text, .. } => dyn_len(text),
         Callout { title, text, .. } => opt(title) + dyn_len(text),
         Button { label, .. } => dyn_len(label),
-        Choice { label, options, .. } => opt(label) + options.iter().map(String::len).sum::<usize>(),
-        TextInput { label, placeholder, value, .. } => opt(label) + opt(placeholder) + opt(value),
+        Choice { label, options, .. } => {
+            opt(label) + options.iter().map(String::len).sum::<usize>()
+        }
+        TextInput {
+            label,
+            placeholder,
+            value,
+            ..
+        } => opt(label) + opt(placeholder) + opt(value),
         Progress { label, .. } => opt(label),
         Feedback { title, message, .. } => opt(title) + dyn_len(message),
         Card { title, .. } => opt(title),
@@ -1151,7 +1222,12 @@ fn component_text_len(component: &Component) -> usize {
 fn validate_component_props(component: &Component) -> Result<(), ProtocolError> {
     use ComponentSpec::*;
     let id = &component.id;
-    let fail = |msg: String| Err(ProtocolError::new("INVALID_COMPONENT", format!("component '{id}': {msg}")));
+    let fail = |msg: String| {
+        Err(ProtocolError::new(
+            "INVALID_COMPONENT",
+            format!("component '{id}': {msg}"),
+        ))
+    };
 
     match &component.kind {
         Column { children, gap } | Row { children, gap } => {
@@ -1183,7 +1259,12 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             text.validate("text")?;
             validate_tone(tone.as_deref(), id)?;
         }
-        Button { label, action, disabled, .. } => {
+        Button {
+            label,
+            action,
+            disabled,
+            ..
+        } => {
             label.validate("label")?;
             if let Some(action) = action {
                 action.validate("action")?;
@@ -1192,7 +1273,13 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 disabled.validate("disabled")?;
             }
         }
-        Choice { label, options, selected, bind, action } => {
+        Choice {
+            label,
+            options,
+            selected,
+            bind,
+            action,
+        } => {
             label.as_ref().map(|l| l.validate("label")).transpose()?;
             if options.is_empty() || options.len() > 12 {
                 return fail("choice must have 1–12 options".into());
@@ -1206,7 +1293,10 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                     return fail(format!("duplicate choice option '{option}'"));
                 }
             }
-            selected.as_ref().map(|s| s.validate("selected")).transpose()?;
+            selected
+                .as_ref()
+                .map(|s| s.validate("selected"))
+                .transpose()?;
             if let Some(bind) = bind {
                 validate_binding_path(bind, "bind")?;
             }
@@ -1214,9 +1304,18 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 action.validate("action")?;
             }
         }
-        TextInput { label, placeholder, value, bind, action } => {
+        TextInput {
+            label,
+            placeholder,
+            value,
+            bind,
+            action,
+        } => {
             label.as_ref().map(|l| l.validate("label")).transpose()?;
-            placeholder.as_ref().map(|p| p.validate("placeholder")).transpose()?;
+            placeholder
+                .as_ref()
+                .map(|p| p.validate("placeholder"))
+                .transpose()?;
             value.as_ref().map(|v| v.validate("value")).transpose()?;
             if let Some(bind) = bind {
                 validate_binding_path(bind, "bind")?;
@@ -1234,12 +1333,19 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 }
             }
         }
-        Feedback { title, message, tone } => {
+        Feedback {
+            title,
+            message,
+            tone,
+        } => {
             title.as_ref().map(|t| t.validate("title")).transpose()?;
             message.validate("message")?;
             validate_tone(tone.as_deref(), id)?;
         }
-        Piano { highlighted_notes, label } => {
+        Piano {
+            highlighted_notes,
+            label,
+        } => {
             if highlighted_notes.len() > 24 {
                 return fail("piano may highlight at most 24 notes".into());
             }
@@ -1248,7 +1354,12 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             }
             label.as_ref().map(|l| l.validate("label")).transpose()?;
         }
-        Staff { title, notes, chords, scale } => {
+        Staff {
+            title,
+            notes,
+            chords,
+            scale,
+        } => {
             title.as_ref().map(|t| t.validate("title")).transpose()?;
             let total = notes.len() + chords.len() + usize::from(scale.is_some());
             if total == 0 {
@@ -1259,7 +1370,9 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             }
             for note in notes {
                 if music::note_midi(note).is_none() {
-                    return fail(format!("invalid staff note '{note}' (expected pitch+octave like C4)"));
+                    return fail(format!(
+                        "invalid staff note '{note}' (expected pitch+octave like C4)"
+                    ));
                 }
             }
             for chord in chords {
@@ -1284,7 +1397,12 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 }
             }
         }
-        ChordDiagram { root, quality, inversion, title } => {
+        ChordDiagram {
+            root,
+            quality,
+            inversion,
+            title,
+        } => {
             title.as_ref().map(|t| t.validate("title")).transpose()?;
             if music::note_pc(root).is_none() {
                 return fail(format!("invalid chord root '{root}'"));
@@ -1294,7 +1412,10 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             };
             if let Some(inv) = inversion {
                 if *inv >= QUALITIES[q].intervals.len() {
-                    return fail(format!("inversion {inv} is out of range for '{}'", QUALITIES[q].name));
+                    return fail(format!(
+                        "inversion {inv} is out of range for '{}'",
+                        QUALITIES[q].name
+                    ));
                 }
             }
         }
@@ -1307,7 +1428,12 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 return fail(format!("unknown scale '{scale}'"));
             }
         }
-        CircleOfFifths { selected, mode, style, action } => {
+        CircleOfFifths {
+            selected,
+            mode,
+            style,
+            action,
+        } => {
             if let Some(selected) = selected {
                 if music::note_pc(selected).is_none() {
                     return fail(format!("invalid selected root '{selected}'"));
@@ -1327,7 +1453,11 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 action.validate("action")?;
             }
         }
-        Tonnetz { root, quality, action } => {
+        Tonnetz {
+            root,
+            quality,
+            action,
+        } => {
             if music::note_pc(root).is_none() {
                 return fail(format!("invalid tonnetz root '{root}'"));
             }
@@ -1340,7 +1470,14 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 action.validate("action")?;
             }
         }
-        IntervalExercise { root, interval, direction, exercise_id, prompt, .. } => {
+        IntervalExercise {
+            root,
+            interval,
+            direction,
+            exercise_id,
+            prompt,
+            ..
+        } => {
             validate_exercise_common(exercise_id, prompt)?;
             if music::note_pc(root).is_none() {
                 return fail(format!("invalid interval exercise root '{root}'"));
@@ -1354,7 +1491,14 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 }
             }
         }
-        ChordExercise { root, quality, inversion, exercise_id, prompt, .. } => {
+        ChordExercise {
+            root,
+            quality,
+            inversion,
+            exercise_id,
+            prompt,
+            ..
+        } => {
             validate_exercise_common(exercise_id, prompt)?;
             if music::note_pc(root).is_none() {
                 return fail(format!("invalid chord exercise root '{root}'"));
@@ -1368,7 +1512,15 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 }
             }
         }
-        ScaleExercise { root, scale, drill, degree, exercise_id, prompt, .. } => {
+        ScaleExercise {
+            root,
+            scale,
+            drill,
+            degree,
+            exercise_id,
+            prompt,
+            ..
+        } => {
             validate_exercise_common(exercise_id, prompt)?;
             if music::note_pc(root).is_none() {
                 return fail(format!("invalid scale exercise root '{root}'"));
@@ -1387,7 +1539,15 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 }
             }
         }
-        ProgressionExercise { key, mode, progression, progression_index, exercise_id, prompt, .. } => {
+        ProgressionExercise {
+            key,
+            mode,
+            progression,
+            progression_index,
+            exercise_id,
+            prompt,
+            ..
+        } => {
             validate_exercise_common(exercise_id, prompt)?;
             if music::note_pc(key).is_none() {
                 return fail(format!("invalid progression key '{key}'"));
@@ -1410,7 +1570,14 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 return fail("unknown progression for this mode".into());
             }
         }
-        EarTrainingExercise { kind, root, target, exercise_id, prompt, .. } => {
+        EarTrainingExercise {
+            kind,
+            root,
+            target,
+            exercise_id,
+            prompt,
+            ..
+        } => {
             validate_exercise_common(exercise_id, prompt)?;
             let kind_norm = kind.trim().to_ascii_lowercase();
             match kind_norm.as_str() {
@@ -1441,7 +1608,13 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
                 _ => return fail("ear training kind must be 'interval' or 'chord_quality'".into()),
             }
         }
-        Playback { label, notes, chords, step_ms, .. } => {
+        Playback {
+            label,
+            notes,
+            chords,
+            step_ms,
+            ..
+        } => {
             label.as_ref().map(|l| l.validate("label")).transpose()?;
             let blocks = notes.len() + chords.len();
             if blocks == 0 {
@@ -1463,7 +1636,10 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
     Ok(())
 }
 
-fn validate_exercise_common(exercise_id: &Option<String>, prompt: &Option<String>) -> Result<(), ProtocolError> {
+fn validate_exercise_common(
+    exercise_id: &Option<String>,
+    prompt: &Option<String>,
+) -> Result<(), ProtocolError> {
     if let Some(id) = exercise_id {
         validate_identifier(id, "exercise")?;
     }
@@ -1494,7 +1670,8 @@ fn validate_children(id: &str, children: &[String]) -> Result<(), ProtocolError>
         ));
     }
     for child in children {
-        validate_component_id(child).map_err(|e| ProtocolError::new(e.code, format!("component '{id}': {e}")))?;
+        validate_component_id(child)
+            .map_err(|e| ProtocolError::new(e.code, format!("component '{id}': {e}")))?;
     }
     Ok(())
 }
@@ -1504,9 +1681,7 @@ fn validate_tone(tone: Option<&str>, id: &str) -> Result<(), ProtocolError> {
         if !matches!(tone, "info" | "tip" | "success" | "warning" | "error") {
             return Err(ProtocolError::new(
                 "INVALID_COMPONENT",
-                format!(
-                    "component '{id}': tone must be info, tip, success, warning or error"
-                ),
+                format!("component '{id}': tone must be info, tip, success, warning or error"),
             ));
         }
     }
@@ -1521,9 +1696,14 @@ fn validate_data_model(data: &Value) -> Result<(), ProtocolError> {
         ));
     }
     if json_depth(data) > MAX_JSON_DEPTH {
-        return Err(ProtocolError::new("TOO_COMPLEX", "data model is nested too deeply"));
+        return Err(ProtocolError::new(
+            "TOO_COMPLEX",
+            "data model is nested too deeply",
+        ));
     }
-    let bytes = serde_json::to_vec(data).map(|v| v.len()).unwrap_or(usize::MAX);
+    let bytes = serde_json::to_vec(data)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX);
     if bytes > MAX_DATA_MODEL_BYTES {
         return Err(ProtocolError::new(
             "VALUE_TOO_LARGE",
@@ -1573,7 +1753,10 @@ fn set_pointer(root: &mut Value, path: &str, value: Value) -> Result<(), Protoco
             }
             Value::Array(items) => {
                 let idx: usize = token.parse().map_err(|_| {
-                    ProtocolError::new("INVALID_DATA_PATH", format!("array index '{token}' is invalid"))
+                    ProtocolError::new(
+                        "INVALID_DATA_PATH",
+                        format!("array index '{token}' is invalid"),
+                    )
                 })?;
                 if last {
                     let Some(slot) = items.get_mut(idx) else {
@@ -1596,7 +1779,10 @@ fn set_pointer(root: &mut Value, path: &str, value: Value) -> Result<(), Protoco
             _ => {
                 return Err(ProtocolError::new(
                     "INVALID_DATA_PATH",
-                    format!("cannot set '{}' through a non-container value", tokens.join("/")),
+                    format!(
+                        "cannot set '{}' through a non-container value",
+                        tokens.join("/")
+                    ),
                 ));
             }
         }
@@ -1633,7 +1819,10 @@ fn remove_pointer(root: &mut Value, path: &str) -> Result<(), ProtocolError> {
             }
             Value::Array(items) => {
                 let idx: usize = token.parse().map_err(|_| {
-                    ProtocolError::new("INVALID_DATA_PATH", format!("array index '{token}' is invalid"))
+                    ProtocolError::new(
+                        "INVALID_DATA_PATH",
+                        format!("array index '{token}' is invalid"),
+                    )
                 })?;
                 if last {
                     if idx >= items.len() {
@@ -1766,7 +1955,10 @@ mod tests {
             .apply(&ServerMessage::create("lesson-1", CATALOG_ID))
             .unwrap();
         store
-            .apply(&ServerMessage::update_components("lesson-1", example_components()))
+            .apply(&ServerMessage::update_components(
+                "lesson-1",
+                example_components(),
+            ))
             .unwrap();
         store
     }
@@ -1788,11 +1980,20 @@ mod tests {
         });
         let message: ServerMessage = serde_json::from_value(payload).unwrap();
         let mut store = SurfaceStore::default();
-        store.apply(&ServerMessage::create("lesson-1", CATALOG_ID)).unwrap();
+        store
+            .apply(&ServerMessage::create("lesson-1", CATALOG_ID))
+            .unwrap();
         store.apply(&message).unwrap();
         let surface = store.active().unwrap();
         assert_eq!(surface.components.len(), 5);
-        assert_eq!(surface.component("exercise").unwrap().exercise_ref().as_deref(), Some("exercise"));
+        assert_eq!(
+            surface
+                .component("exercise")
+                .unwrap()
+                .exercise_ref()
+                .as_deref(),
+            Some("exercise")
+        );
         assert!(component_schema().is_object());
         assert!(message_schema().is_object());
     }
@@ -1837,7 +2038,9 @@ mod tests {
     #[test]
     fn rejects_cycles_orphans_and_unknown_actions() {
         let mut store = SurfaceStore::default();
-        store.apply(&ServerMessage::create("s", CATALOG_ID)).unwrap();
+        store
+            .apply(&ServerMessage::create("s", CATALOG_ID))
+            .unwrap();
         let cycle = ServerMessage::update_components(
             "s",
             vec![Component::new(
@@ -1870,7 +2073,10 @@ mod tests {
                 Component::new("extra", ComponentSpec::Divider),
             ],
         );
-        assert_eq!(store.apply(&orphan).unwrap_err().code, "UNREACHABLE_COMPONENT");
+        assert_eq!(
+            store.apply(&orphan).unwrap_err().code,
+            "UNREACHABLE_COMPONENT"
+        );
 
         let action = ServerMessage::update_components(
             "s",
@@ -1902,7 +2108,9 @@ mod tests {
     #[test]
     fn data_model_updates_and_bindings_resolve() {
         let mut store = SurfaceStore::default();
-        store.apply(&ServerMessage::create("s", CATALOG_ID)).unwrap();
+        store
+            .apply(&ServerMessage::create("s", CATALOG_ID))
+            .unwrap();
         let msg = ServerMessage::update_components(
             "s",
             vec![
@@ -1924,14 +2132,20 @@ mod tests {
                     "progress",
                     ComponentSpec::Progress {
                         label: None,
-                        value: DynamicNumber::Binding(DataBinding { path: "/lesson/progress".into() }),
+                        value: DynamicNumber::Binding(DataBinding {
+                            path: "/lesson/progress".into(),
+                        }),
                     },
                 ),
             ],
         );
         store.apply(&msg).unwrap();
         store
-            .apply(&ServerMessage::update_data("s", Some("/lesson".into()), Some(json!({"step": "Play Cmaj7", "progress": 0.5}))))
+            .apply(&ServerMessage::update_data(
+                "s",
+                Some("/lesson".into()),
+                Some(json!({"step": "Play Cmaj7", "progress": 0.5})),
+            ))
             .unwrap();
         {
             let surface = store.active().unwrap();
@@ -1939,21 +2153,35 @@ mod tests {
                 surface.resolve_string(&DynamicString::binding("/lesson/step")),
                 "Play Cmaj7"
             );
-            assert_eq!(surface.resolve_number(&DynamicNumber::Binding(DataBinding { path: "/lesson/progress".into() })), Some(0.5));
+            assert_eq!(
+                surface.resolve_number(&DynamicNumber::Binding(DataBinding {
+                    path: "/lesson/progress".into()
+                })),
+                Some(0.5)
+            );
         }
         store
-            .apply(&ServerMessage::update_data("s", Some("/lesson/step".into()), None))
+            .apply(&ServerMessage::update_data(
+                "s",
+                Some("/lesson/step".into()),
+                None,
+            ))
             .unwrap();
         {
             let surface = store.active().unwrap();
-            assert_eq!(surface.resolve_string(&DynamicString::binding("/lesson/step")), "");
+            assert_eq!(
+                surface.resolve_string(&DynamicString::binding("/lesson/step")),
+                ""
+            );
         }
     }
 
     #[test]
     fn rejects_oversized_and_malformed_components() {
         let mut store = SurfaceStore::default();
-        store.apply(&ServerMessage::create("s", CATALOG_ID)).unwrap();
+        store
+            .apply(&ServerMessage::create("s", CATALOG_ID))
+            .unwrap();
         let too_long = "x".repeat(MAX_TEXT_LEN + 1);
         let msg = ServerMessage::update_components(
             "s",
@@ -1999,7 +2227,10 @@ mod tests {
                 ),
             ],
         );
-        assert_eq!(store.apply(&bad_chord).unwrap_err().code, "INVALID_COMPONENT");
+        assert_eq!(
+            store.apply(&bad_chord).unwrap_err().code,
+            "INVALID_COMPONENT"
+        );
 
         let unknown_component: Result<ServerMessage, _> = serde_json::from_value(json!({
             "version": "v0.9",
@@ -2011,10 +2242,18 @@ mod tests {
     #[test]
     fn delete_surface_falls_back_to_remaining_active() {
         let mut store = store_with_example();
-        store.apply(&ServerMessage::create("second", CATALOG_ID)).unwrap();
+        store
+            .apply(&ServerMessage::create("second", CATALOG_ID))
+            .unwrap();
         assert_eq!(store.active_id(), Some("second"));
         store.apply(&ServerMessage::delete("second")).unwrap();
         assert_eq!(store.active_id(), Some("lesson-1"));
-        assert_eq!(store.apply(&ServerMessage::delete("nope")).unwrap_err().code, "SURFACE_NOT_FOUND");
+        assert_eq!(
+            store
+                .apply(&ServerMessage::delete("nope"))
+                .unwrap_err()
+                .code,
+            "SURFACE_NOT_FOUND"
+        );
     }
 }

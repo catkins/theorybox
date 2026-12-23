@@ -26,6 +26,7 @@ rig-core = { version = "0.48.0-rc.3", features = ["reqwest", "rustls", "test-uti
 sim = ["gpui-kit/test-support", "rig-core/test-utils"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }

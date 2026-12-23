@@ -16,6 +16,7 @@ use crate::intervals::IntervalTrainer;
 use crate::midi::{self, MidiEvent, MidiPortInfo, Scanner, UsbChange, UsbMidiDevice};
 use crate::roman::RomanTrainer;
 use crate::scales::ScalesTraining;
+use crate::teacher::ui::TeacherWorkspace;
 use crate::theme;
 use crate::tonnetz::{TonnetzTrainer, Transform};
 use crate::voice_leading::VoiceLeading;
@@ -53,6 +54,7 @@ pub enum Mode {
     EarTraining,
     VoiceLeading,
     Tonnetz,
+    Teacher,
 }
 
 pub struct TheoryBox {
@@ -64,6 +66,7 @@ pub struct TheoryBox {
     ear_training: Entity<EarTraining>,
     voice_leading: Entity<VoiceLeading>,
     tonnetz: Entity<TonnetzTrainer>,
+    teacher: Entity<TeacherWorkspace>,
     mode: Mode,
     focus_handle: FocusHandle,
 
@@ -114,6 +117,18 @@ impl TheoryBox {
         let ear_training = cx.new(|_| EarTraining::new());
         let voice_leading = cx.new(|_| VoiceLeading::new());
         let tonnetz = cx.new(|_| TonnetzTrainer::new());
+        let teacher = cx.new(|cx| {
+            #[cfg(feature = "sim")]
+            let runtime = crate::teacher::runtime::spawn_mock(
+                crate::teacher::fixtures::acceptance_script(),
+                crate::teacher::runtime::RuntimeConfig::ephemeral(),
+            );
+            #[cfg(not(feature = "sim"))]
+            let runtime = crate::teacher::runtime::spawn_live(
+                crate::teacher::runtime::RuntimeConfig::default(),
+            );
+            TeacherWorkspace::new(cx, runtime)
+        });
         let focus_handle = cx.focus_handle();
 
         if hardware {
@@ -132,6 +147,7 @@ impl TheoryBox {
             ear_training,
             voice_leading,
             tonnetz,
+            teacher,
             mode: Mode::ChordTrainer,
             focus_handle,
             usb_devices: Vec::new(),
@@ -252,6 +268,10 @@ impl TheoryBox {
                 self.tonnetz
                     .update(cx, |view, cx| view.handle_midi_event(event, cx));
             }
+            Mode::Teacher => {
+                self.teacher
+                    .update(cx, |view, cx| view.handle_midi_event(event, cx));
+            }
         }
     }
 
@@ -358,6 +378,7 @@ impl TheoryBox {
         self.ear_training.update(cx, |v, cx| v.clear_held(cx));
         self.voice_leading.update(cx, |v, cx| v.clear_held(cx));
         self.tonnetz.update(cx, |v, cx| v.clear_held(cx));
+        self.teacher.update(cx, |v, cx| v.clear_held(cx));
     }
 
     /// Switch the active training mode.
@@ -415,6 +436,11 @@ impl TheoryBox {
         self.tonnetz.clone()
     }
 
+    #[cfg(feature = "sim")]
+    pub fn teacher(&self) -> Entity<TeacherWorkspace> {
+        self.teacher.clone()
+    }
+
     // ---- Simulator hooks (only compiled with the `sim` feature) ----
 
     #[cfg(feature = "sim")]
@@ -441,7 +467,15 @@ impl TheoryBox {
             .map(|(_, note)| *note)
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Teacher {
+            let handled = self.teacher.update(cx, |teacher, cx| {
+                teacher.handle_input_key(event, window, cx)
+            });
+            if handled {
+                return;
+            }
+        }
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -536,6 +570,7 @@ impl TheoryBox {
                 Mode::Tonnetz => {
                     self.tonnetz.update(cx, |v, cx| v.new_triad(cx));
                 }
+                Mode::Teacher => {}
             },
             "m" => {
                 if self.mode == Mode::ChordTrainer {
@@ -1039,6 +1074,7 @@ impl TheoryBox {
                     .child(section_label("MODE"))
                     .children({
                         let modes = [
+                            (Mode::Teacher, "✦", "AI Teacher"),
                             (Mode::ChordTrainer, "♫", "Chord Progressions"),
                             (Mode::Scales, "♩", "Scales & Modes"),
                             (Mode::ChordBuilder, "♬", "Chord Builder"),
@@ -1315,6 +1351,9 @@ impl TheoryBox {
                                 Mode::Tonnetz => {
                                     "Move around the Tonnetz with P (parallel), L (leading-tone), R (relative). N random triad · click any triangle."
                                 }
+                                Mode::Teacher => {
+                                    "Ask the teacher or try a prompt. Play on the on-screen piano, computer keys or MIDI. Press Esc to return computer keys to the piano after typing."
+                                }
                             }),
                     ),
                 )
@@ -1454,6 +1493,7 @@ impl Render for TheoryBox {
                         Mode::EarTraining => self.ear_training.clone().into_any_element(),
                         Mode::VoiceLeading => self.voice_leading.clone().into_any_element(),
                         Mode::Tonnetz => self.tonnetz.clone().into_any_element(),
+                        Mode::Teacher => self.teacher.clone().into_any_element(),
                     }),
             )
     }

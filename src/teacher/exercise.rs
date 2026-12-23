@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Local, deterministic exercise engine for Teacher mode lessons.
 //!
 //! The agent configures exercises; theory, MIDI validation, scoring and
@@ -11,6 +12,7 @@ use std::time::Instant;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::audio;
 use crate::chord_builder::QUALITIES;
 use crate::intervals::INTERVALS;
 use crate::midi::MidiEvent;
@@ -120,7 +122,12 @@ impl ExerciseSpec {
     /// Validate the spec against the authoritative theory tables.
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Interval { root, interval, direction, .. } => {
+            Self::Interval {
+                root,
+                interval,
+                direction,
+                ..
+            } => {
                 if music::note_pc(root).is_none() {
                     return Err(format!("invalid interval root '{root}'"));
                 }
@@ -133,7 +140,12 @@ impl ExerciseSpec {
                     }
                 }
             }
-            Self::Chord { root, quality, inversion, .. } => {
+            Self::Chord {
+                root,
+                quality,
+                inversion,
+                ..
+            } => {
                 if music::note_pc(root).is_none() {
                     return Err(format!("invalid chord root '{root}'"));
                 }
@@ -146,7 +158,13 @@ impl ExerciseSpec {
                     }
                 }
             }
-            Self::Scale { root, scale, drill, degree, .. } => {
+            Self::Scale {
+                root,
+                scale,
+                drill,
+                degree,
+                ..
+            } => {
                 if music::note_pc(root).is_none() {
                     return Err(format!("invalid scale root '{root}'"));
                 }
@@ -164,7 +182,13 @@ impl ExerciseSpec {
                     }
                 }
             }
-            Self::Progression { key, mode, progression, progression_index, .. } => {
+            Self::Progression {
+                key,
+                mode,
+                progression,
+                progression_index,
+                ..
+            } => {
                 if music::note_pc(key).is_none() {
                     return Err(format!("invalid progression key '{key}'"));
                 }
@@ -182,7 +206,9 @@ impl ExerciseSpec {
                     return Err("unknown progression for this mode".into());
                 }
             }
-            Self::EarTraining { kind, root, target, .. } => {
+            Self::EarTraining {
+                kind, root, target, ..
+            } => {
                 let kind = kind.trim().to_ascii_lowercase();
                 if let Some(root) = root {
                     if music::note_pc(root).is_none() {
@@ -204,7 +230,9 @@ impl ExerciseSpec {
                             }
                         }
                     }
-                    _ => return Err("ear training kind must be 'interval' or 'chord_quality'".into()),
+                    _ => {
+                        return Err("ear training kind must be 'interval' or 'chord_quality'".into())
+                    }
                 }
             }
         }
@@ -394,7 +422,12 @@ impl Exercise {
 
     fn build_inner(&self) -> Inner {
         match &self.spec {
-            ExerciseSpec::Interval { root, interval, direction, .. } => {
+            ExerciseSpec::Interval {
+                root,
+                interval,
+                direction,
+                ..
+            } => {
                 let root_pc = music::note_pc(root).unwrap_or(0);
                 let interval_index = music::interval_index(interval).unwrap_or(2);
                 let (interval_name, semitones) = INTERVALS[interval_index];
@@ -421,15 +454,18 @@ impl Exercise {
                     counted_gesture: false,
                 }
             }
-            ExerciseSpec::Chord { root, quality, inversion, .. } => {
+            ExerciseSpec::Chord {
+                root,
+                quality,
+                inversion,
+                ..
+            } => {
                 let q = music::quality_index(quality).unwrap_or(0);
                 let root_pc = music::note_pc(root).unwrap_or(0);
                 let inv = inversion.unwrap_or(0) % QUALITIES[q].intervals.len();
                 let quality_info = &QUALITIES[q];
-                let (expected_pcs, expected_names, chord_name) =
-                    music::chord_info(root, q).unwrap_or_else(|| {
-                        (vec![root_pc], vec![root.to_string()], root.to_string())
-                    });
+                let (expected_pcs, expected_names, chord_name) = music::chord_info(root, q)
+                    .unwrap_or_else(|| (vec![root_pc], vec![root.to_string()], root.to_string()));
                 let bass_pc = expected_pcs[inv % expected_pcs.len()];
                 let bass_name = if inv == 0 {
                     expected_names[0].clone()
@@ -437,8 +473,8 @@ impl Exercise {
                     expected_names[inv % expected_names.len()].clone()
                 };
                 let key = Key::major(root_pc);
-                let prefer_flats = expected_names.iter().any(|n| n.contains('b'))
-                    || key.spell_pc(1) == "Db";
+                let prefer_flats =
+                    expected_names.iter().any(|n| n.contains('b')) || key.spell_pc(1) == "Db";
                 let _ = quality_info;
                 Inner::Chord {
                     root_pc,
@@ -455,7 +491,13 @@ impl Exercise {
                     gesture_counted: false,
                 }
             }
-            ExerciseSpec::Scale { root, scale, drill, degree, .. } => {
+            ExerciseSpec::Scale {
+                root,
+                scale,
+                drill,
+                degree,
+                ..
+            } => {
                 let scale_index = music::scale_index(scale).unwrap_or(0);
                 let scale_obj = &theory::SCALES[scale_index];
                 let root_pc = music::note_pc(root).unwrap_or(0);
@@ -478,7 +520,13 @@ impl Exercise {
                     counted_on_held: BTreeSet::new(),
                 }
             }
-            ExerciseSpec::Progression { key, mode, progression, progression_index, .. } => {
+            ExerciseSpec::Progression {
+                key,
+                mode,
+                progression,
+                progression_index,
+                ..
+            } => {
                 let key_pc = music::note_pc(key).unwrap_or(0);
                 let mode_value = mode_for(mode.as_deref()).unwrap_or(Mode::Major);
                 let key = match mode_value {
@@ -509,13 +557,17 @@ impl Exercise {
                     gesture_counted: false,
                 }
             }
-            ExerciseSpec::EarTraining { kind, root, target, .. } => {
+            ExerciseSpec::EarTraining {
+                kind, root, target, ..
+            } => {
                 let root_pc = root.as_deref().and_then(music::note_pc).unwrap_or(0);
                 let root_name = Key::major(root_pc).spell_pc(root_pc).to_string();
                 let kind_norm = kind.trim().to_ascii_lowercase();
                 if kind_norm == "interval" || kind_norm == "intervals" {
-                    let target_index =
-                        target.as_deref().and_then(music::interval_index).unwrap_or(3);
+                    let target_index = target
+                        .as_deref()
+                        .and_then(music::interval_index)
+                        .unwrap_or(3);
                     let (target_label, semis) = INTERVALS[target_index];
                     let mut picks = vec![target_index];
                     for delta in [1usize, 4, 7] {
@@ -557,8 +609,10 @@ impl Exercise {
                         answered: false,
                     }
                 } else {
-                    let target_index =
-                        target.as_deref().and_then(music::quality_index).unwrap_or(4);
+                    let target_index = target
+                        .as_deref()
+                        .and_then(music::quality_index)
+                        .unwrap_or(4);
                     let target_label = QUALITIES[target_index].name.to_string();
                     let mut picks = vec![target_index];
                     for delta in [1usize, 2, 5, 3, 6, 7, 8] {
@@ -568,13 +622,13 @@ impl Exercise {
                         }
                     }
                     let correct_option = stable_index(&self.id, 4);
-                    let mut labels: Vec<String> =
-                        picks.iter().map(|i| QUALITIES[*i].name.to_string()).collect();
-                    labels.rotate_left(correct_option);
-                    let correct_option = labels
+                    let mut labels: Vec<String> = picks
                         .iter()
-                        .position(|l| l == &target_label)
-                        .unwrap_or(0);
+                        .map(|i| QUALITIES[*i].name.to_string())
+                        .collect();
+                    labels.rotate_left(correct_option);
+                    let correct_option =
+                        labels.iter().position(|l| l == &target_label).unwrap_or(0);
                     let block = crate::chord_builder::voiced_midi(
                         root_pc,
                         QUALITIES[target_index].intervals,
@@ -680,7 +734,12 @@ impl Exercise {
 
     fn expected_labels(&self) -> Vec<String> {
         match &self.inner {
-            Inner::Interval { root_name, target_name, up, .. } => {
+            Inner::Interval {
+                root_name,
+                target_name,
+                up,
+                ..
+            } => {
                 if *up {
                     vec![root_name.clone(), target_name.clone()]
                 } else {
@@ -688,7 +747,13 @@ impl Exercise {
                 }
             }
             Inner::Chord { expected_names, .. } => expected_names.clone(),
-            Inner::Scale { note_names, expected_pcs, degree_drill, target_degree, .. } => {
+            Inner::Scale {
+                note_names,
+                expected_pcs,
+                degree_drill,
+                target_degree,
+                ..
+            } => {
                 if *degree_drill {
                     vec![note_names[*target_degree % 7].clone()]
                 } else {
@@ -701,7 +766,12 @@ impl Exercise {
                 }
             }
             Inner::Progression { chords, .. } => chords.iter().map(|c| c.name.clone()).collect(),
-            Inner::EarTraining { target_label, kind, root_name, .. } => match kind {
+            Inner::EarTraining {
+                target_label,
+                kind,
+                root_name,
+                ..
+            } => match kind {
                 EarQuestionKind::Interval => vec![target_label.clone(), root_name.clone()],
                 EarQuestionKind::ChordQuality => vec![format!("{} ({})", target_label, root_name)],
             },
@@ -711,30 +781,55 @@ impl Exercise {
     /// Description of the question shown above the exercise.
     pub fn title(&self) -> String {
         match &self.inner {
-            Inner::Interval { root_name, interval_name, up, .. } => format!(
+            Inner::Interval {
+                root_name,
+                interval_name,
+                up,
+                ..
+            } => format!(
                 "Play a {} {} {}",
                 interval_name,
                 if *up { "above" } else { "below" },
                 root_name
             ),
-            Inner::Chord { chord_name, inversion, bass_name, .. } => {
+            Inner::Chord {
+                chord_name,
+                inversion,
+                bass_name,
+                ..
+            } => {
                 if *inversion == 0 {
                     format!("Play {chord_name}")
                 } else {
                     format!("Play {chord_name} with {bass_name} in the bass")
                 }
             }
-            Inner::Scale { root_name, scale_name, degree_drill, target_degree, .. } => {
+            Inner::Scale {
+                root_name,
+                scale_name,
+                degree_drill,
+                target_degree,
+                ..
+            } => {
                 if *degree_drill {
-                    format!("Find degree {} of {root_name} {scale_name}", target_degree + 1)
+                    format!(
+                        "Find degree {} of {root_name} {scale_name}",
+                        target_degree + 1
+                    )
                 } else {
                     format!("Play {root_name} {scale_name} from root to octave")
                 }
             }
-            Inner::Progression { progression_name, key, .. } => {
+            Inner::Progression {
+                progression_name,
+                key,
+                ..
+            } => {
                 format!("Play {progression_name} in {}", key.label())
             }
-            Inner::EarTraining { kind, root_name, .. } => match kind {
+            Inner::EarTraining {
+                kind, root_name, ..
+            } => match kind {
                 EarQuestionKind::Interval => {
                     format!("Listen and identify the interval above {root_name}")
                 }
@@ -795,8 +890,7 @@ impl Exercise {
                         .filter(|pc| !expected_set.contains(pc))
                         .map(|pc| name_for(*pc))
                         .collect();
-                    let held_names: Vec<String> =
-                        held_pcs.iter().map(|pc| name_for(*pc)).collect();
+                    let held_names: Vec<String> = held_pcs.iter().map(|pc| name_for(*pc)).collect();
                     match (missing.is_empty(), extra.is_empty()) {
                         (true, true) => {
                             let lowest = self.held.iter().min().map(|n| n % 12);
@@ -843,7 +937,10 @@ impl Exercise {
                             note_names[*target_degree % 7]
                         )
                     } else {
-                        format!("Find degree {} of {root_name} {scale_name}.", target_degree + 1)
+                        format!(
+                            "Find degree {} of {root_name} {scale_name}.",
+                            target_degree + 1
+                        )
                     }
                 } else {
                     let next = expected_pcs.get(*step).copied().unwrap_or(expected_pcs[0]);
@@ -856,7 +953,12 @@ impl Exercise {
                     }
                 }
             }
-            Inner::Interval { root_name, interval_name, up, .. } => {
+            Inner::Interval {
+                root_name,
+                interval_name,
+                up,
+                ..
+            } => {
                 if self.held.is_empty() {
                     if self.show_hints {
                         format!(
@@ -870,7 +972,12 @@ impl Exercise {
                     self.feedback.clone()
                 }
             }
-            Inner::Progression { chords, detected, key, .. } => {
+            Inner::Progression {
+                chords,
+                detected,
+                key,
+                ..
+            } => {
                 if let Some(chord) = chords.get(*detected) {
                     if self.show_hints {
                         format!(
@@ -923,12 +1030,22 @@ impl Exercise {
 
     fn name_for_pc_inner(&self, pc: u8) -> String {
         match &self.inner {
-            Inner::Chord { expected_pcs, expected_names, key, .. } => expected_pcs
+            Inner::Chord {
+                expected_pcs,
+                expected_names,
+                key,
+                ..
+            } => expected_pcs
                 .iter()
                 .position(|p| *p == pc)
                 .map(|i| expected_names[i].clone())
                 .unwrap_or_else(|| key.spell_pc(pc).to_string()),
-            Inner::Progression { chords, detected, key, .. } => {
+            Inner::Progression {
+                chords,
+                detected,
+                key,
+                ..
+            } => {
                 if let Some(chord) = chords.get(*detected) {
                     chord
                         .pcs
@@ -940,7 +1057,14 @@ impl Exercise {
                     key.spell_pc(pc).to_string()
                 }
             }
-            Inner::Interval { key, root_pc, root_name, target_pc, target_name, .. } => {
+            Inner::Interval {
+                key,
+                root_pc,
+                root_name,
+                target_pc,
+                target_name,
+                ..
+            } => {
                 if pc == *root_pc {
                     root_name.clone()
                 } else if pc == *target_pc {
@@ -949,10 +1073,19 @@ impl Exercise {
                     key.spell_pc(pc).to_string()
                 }
             }
-            Inner::Scale { note_names, expected_pcs, .. } => expected_pcs
+            Inner::Scale {
+                note_names,
+                expected_pcs,
+                ..
+            } => expected_pcs
                 .iter()
                 .position(|p| *p == pc)
-                .map(|i| note_names.get(i % note_names.len()).cloned().unwrap_or_default())
+                .map(|i| {
+                    note_names
+                        .get(i % note_names.len())
+                        .cloned()
+                        .unwrap_or_default()
+                })
                 .unwrap_or_else(|| Key::major(0).spell_pc(pc).to_string()),
             Inner::EarTraining { .. } => Key::major(0).spell_pc(pc).to_string(),
         }
@@ -960,7 +1093,8 @@ impl Exercise {
 
     fn eval_interval(&mut self) {
         let held_pcs: BTreeSet<u8> = self.held.iter().map(|n| n % 12).collect();
-        let (expected, lower_pc, root_name, target_name, interval_name, up, key) = match &self.inner {
+        let (expected, lower_pc, root_name, target_name, interval_name, up, key) = match &self.inner
+        {
             Inner::Interval {
                 expected,
                 lower_pc,
@@ -985,12 +1119,17 @@ impl Exercise {
             let lowest = self.held.iter().min().map(|n| n % 12);
             if lowest == Some(lower_pc) && !self.held.is_empty() {
                 let counted = match &self.inner {
-                    Inner::Interval { counted_gesture, .. } => *counted_gesture,
+                    Inner::Interval {
+                        counted_gesture, ..
+                    } => *counted_gesture,
                     _ => false,
                 };
                 if !counted {
                     self.attempts += 1;
-                    if let Inner::Interval { counted_gesture, .. } = &mut self.inner {
+                    if let Inner::Interval {
+                        counted_gesture, ..
+                    } = &mut self.inner
+                    {
                         *counted_gesture = true;
                     }
                 }
@@ -1000,18 +1139,28 @@ impl Exercise {
                 ));
             } else {
                 let counted = match &self.inner {
-                    Inner::Interval { counted_gesture, .. } => *counted_gesture,
+                    Inner::Interval {
+                        counted_gesture, ..
+                    } => *counted_gesture,
                     _ => false,
                 };
                 self.feedback = format!(
                     "Right notes, wrong bass — {} must be the lowest note.",
-                    if up { root_name.clone() } else { target_name.clone() }
+                    if up {
+                        root_name.clone()
+                    } else {
+                        target_name.clone()
+                    }
                 );
                 if !counted {
                     self.attempts += 1;
                     let actual_pc = lowest.unwrap_or(lower_pc);
                     let actual_name = key.spell_pc(actual_pc).to_string();
-                    let expected_lower_name = if up { root_name.clone() } else { target_name.clone() };
+                    let expected_lower_name = if up {
+                        root_name.clone()
+                    } else {
+                        target_name.clone()
+                    };
                     self.mistakes.push(Mistake {
                         played: vlow_to_high_names(&self.held, &held_pcs, |pc| {
                             if pc == lower_pc {
@@ -1024,7 +1173,10 @@ impl Exercise {
                         missing: vec![expected_lower_name],
                         detail: Some("Correct pitch classes but the lower note is wrong.".into()),
                     });
-                    if let Inner::Interval { counted_gesture, .. } = &mut self.inner {
+                    if let Inner::Interval {
+                        counted_gesture, ..
+                    } = &mut self.inner
+                    {
                         *counted_gesture = true;
                     }
                 }
@@ -1034,7 +1186,9 @@ impl Exercise {
         // Record a wrong complete pair when two or more distinct pitch classes
         // are held that do not match the expected pair.
         let counted = match &self.inner {
-            Inner::Interval { counted_gesture, .. } => *counted_gesture,
+            Inner::Interval {
+                counted_gesture, ..
+            } => *counted_gesture,
             _ => false,
         };
         if held_pcs.len() >= expected.len() && !counted {
@@ -1058,7 +1212,10 @@ impl Exercise {
                 detail: None,
             });
             self.feedback = "Not those notes — try again.".into();
-            if let Inner::Interval { counted_gesture, .. } = &mut self.inner {
+            if let Inner::Interval {
+                counted_gesture, ..
+            } = &mut self.inner
+            {
                 *counted_gesture = true;
             }
         }
@@ -1104,7 +1261,12 @@ impl Exercise {
                 self.attempts += 1;
                 let target = expected_names.join(" · ");
                 self.complete(format!("{} ✓ — {target}", self.title()));
-                if let Inner::Chord { gesture_counted, last_counted_sig, .. } = &mut self.inner {
+                if let Inner::Chord {
+                    gesture_counted,
+                    last_counted_sig,
+                    ..
+                } = &mut self.inner
+                {
                     *gesture_counted = true;
                     *last_counted_sig = Some(sig);
                 }
@@ -1125,9 +1287,9 @@ impl Exercise {
                     "Right chord tones, wrong bass — put {expected_bass_name} in the bass."
                 );
                 let counted_for_sig = match &self.inner {
-                    Inner::Chord { last_counted_sig, .. } => {
-                        last_counted_sig.as_ref() == Some(&sig)
-                    }
+                    Inner::Chord {
+                        last_counted_sig, ..
+                    } => last_counted_sig.as_ref() == Some(&sig),
                     _ => false,
                 };
                 if !counted_for_sig {
@@ -1136,9 +1298,14 @@ impl Exercise {
                         played: expected_names.clone(),
                         unexpected: vec![actual_name],
                         missing: vec![expected_bass_name],
-                        detail: Some("Correct chord tones but the requested bass note is not lowest.".into()),
+                        detail: Some(
+                            "Correct chord tones but the requested bass note is not lowest.".into(),
+                        ),
                     });
-                    if let Inner::Chord { last_counted_sig, .. } = &mut self.inner {
+                    if let Inner::Chord {
+                        last_counted_sig, ..
+                    } = &mut self.inner
+                    {
                         *last_counted_sig = Some(sig);
                     }
                 }
@@ -1148,7 +1315,9 @@ impl Exercise {
 
         // A wrong full-size chord set: capture it as one mistake per distinct set.
         let already_counted = match &self.inner {
-            Inner::Chord { last_counted_sig, .. } => last_counted_sig.as_ref() == Some(&sig),
+            Inner::Chord {
+                last_counted_sig, ..
+            } => last_counted_sig.as_ref() == Some(&sig),
             _ => false,
         };
         if held_pcs.len() >= expected_count && !already_counted {
@@ -1169,7 +1338,12 @@ impl Exercise {
                 detail: None,
             });
             self.feedback = format!("Not quite — check the notes of {}.", self.title());
-            if let Inner::Chord { last_counted_sig, gesture_counted, .. } = &mut self.inner {
+            if let Inner::Chord {
+                last_counted_sig,
+                gesture_counted,
+                ..
+            } = &mut self.inner
+            {
                 *last_counted_sig = Some(sig);
                 *gesture_counted = true;
             }
@@ -1189,13 +1363,22 @@ impl Exercise {
                 (false, true) => format!("Add {}", missing.join(" · ")),
                 (true, false) => format!("Release {}", extra.join(" · ")),
                 (false, false) => {
-                    format!("Add {} · release {}", missing.join(" · "), extra.join(" · "))
+                    format!(
+                        "Add {} · release {}",
+                        missing.join(" · "),
+                        extra.join(" · ")
+                    )
                 }
                 (true, true) => self.title(),
             };
         } else {
             self.feedback = self.initial_prompt();
-            if let Inner::Chord { gesture_counted, last_counted_sig, .. } = &mut self.inner {
+            if let Inner::Chord {
+                gesture_counted,
+                last_counted_sig,
+                ..
+            } = &mut self.inner
+            {
                 *gesture_counted = false;
                 *last_counted_sig = None;
             }
@@ -1227,8 +1410,8 @@ impl Exercise {
                 ..
             } => {
                 if *degree_drill {
-                    let expected_pc =
-                        theory::scale_pcs(*root_pc, &theory::SCALES[*scale_index])[*target_degree % 7];
+                    let expected_pc = theory::scale_pcs(*root_pc, &theory::SCALES[*scale_index])
+                        [*target_degree % 7];
                     if played_pc == expected_pc {
                         self.attempts += 1;
                         let name = note_names[*target_degree % 7].clone();
@@ -1238,10 +1421,8 @@ impl Exercise {
                         ));
                     } else if counted_on_held.insert(played_pc) {
                         self.attempts += 1;
-                        let played_name = music::spell_pc(
-                            played_pc,
-                            note_names.iter().any(|n| n.contains('b')),
-                        );
+                        let played_name =
+                            music::spell_pc(played_pc, note_names.iter().any(|n| n.contains('b')));
                         let expected_name = note_names[*target_degree % 7].clone();
                         self.mistakes.push(Mistake {
                             played: vec![played_name.clone()],
@@ -1268,19 +1449,16 @@ impl Exercise {
                     } else if counted_on_held.insert(played_pc) {
                         self.attempts += 1;
                         let expected_name = note_names[*step % 7].clone();
-                        let played_name = music::spell_pc(
-                            played_pc,
-                            note_names.iter().any(|n| n.contains('b')),
-                        );
+                        let played_name =
+                            music::spell_pc(played_pc, note_names.iter().any(|n| n.contains('b')));
                         self.mistakes.push(Mistake {
                             played: vec![played_name.clone()],
                             unexpected: vec![played_name.clone()],
                             missing: vec![expected_name.clone()],
                             detail: None,
                         });
-                        self.feedback = format!(
-                            "Not quite — expected {expected_name}, played {played_name}."
-                        );
+                        self.feedback =
+                            format!("Not quite — expected {expected_name}, played {played_name}.");
                     }
                 }
             }
@@ -1294,9 +1472,20 @@ impl Exercise {
     fn eval_progression(&mut self, event: MidiEvent) {
         let held_pcs: BTreeSet<u8> = self.held.iter().map(|n| n % 12).collect();
         let (chords, detected, detected_on, key, prefer_flats) = match &self.inner {
-            Inner::Progression { chords, detected, detected_on, key, prefer_flats, .. } => {
-                (chords.clone(), *detected, detected_on.clone(), *key, *prefer_flats)
-            }
+            Inner::Progression {
+                chords,
+                detected,
+                detected_on,
+                key,
+                prefer_flats,
+                ..
+            } => (
+                chords.clone(),
+                *detected,
+                detected_on.clone(),
+                *key,
+                *prefer_flats,
+            ),
             _ => return,
         };
         let Some(expected) = chords.get(detected) else {
@@ -1309,7 +1498,14 @@ impl Exercise {
             let expected_name = expected.name.clone();
             let expected_roman = expected.roman.clone();
             let next_index = detected + 1;
-            if let Inner::Progression { detected, detected_on, last_counted_sig, gesture_counted, .. } = &mut self.inner {
+            if let Inner::Progression {
+                detected,
+                detected_on,
+                last_counted_sig,
+                gesture_counted,
+                ..
+            } = &mut self.inner
+            {
                 *detected = next_index;
                 *detected_on = Some(held_pcs.clone());
                 *last_counted_sig = Some(held_pcs.iter().copied().collect());
@@ -1319,13 +1515,18 @@ impl Exercise {
                 self.complete(format!(
                     "Nice! You played {} in {}.",
                     match &self.inner {
-                        Inner::Progression { progression_name, .. } => progression_name.clone(),
+                        Inner::Progression {
+                            progression_name, ..
+                        } => progression_name.clone(),
                         _ => String::new(),
                     },
                     key.label()
                 ));
             } else {
-                self.feedback = format!("{expected_roman} {expected_name} ✓ — {}", expected_notes.join(" · "));
+                self.feedback = format!(
+                    "{expected_roman} {expected_name} ✓ — {}",
+                    expected_notes.join(" · ")
+                );
             }
             return;
         }
@@ -1333,9 +1534,14 @@ impl Exercise {
             return;
         }
         let already = match &self.inner {
-            Inner::Progression { last_counted_sig, detected_on, .. } => {
+            Inner::Progression {
+                last_counted_sig,
+                detected_on,
+                ..
+            } => {
                 detected_on.as_ref() == Some(&held_pcs)
-                    || last_counted_sig.as_ref() == Some(&held_pcs.iter().copied().collect::<Vec<_>>())
+                    || last_counted_sig.as_ref()
+                        == Some(&held_pcs.iter().copied().collect::<Vec<_>>())
             }
             _ => false,
         };
@@ -1380,12 +1586,20 @@ impl Exercise {
                 expected.name,
                 expected.note_names.join(" · ")
             );
-            if let Inner::Progression { last_counted_sig, gesture_counted, .. } = &mut self.inner {
+            if let Inner::Progression {
+                last_counted_sig,
+                gesture_counted,
+                ..
+            } = &mut self.inner
+            {
                 *last_counted_sig = Some(held_pcs.iter().copied().collect());
                 *gesture_counted = true;
             }
         } else if held_pcs.is_empty() {
-            if let Inner::Progression { gesture_counted, .. } = &mut self.inner {
+            if let Inner::Progression {
+                gesture_counted, ..
+            } = &mut self.inner
+            {
                 *gesture_counted = false;
             }
             let _ = event;
@@ -1397,6 +1611,99 @@ impl Exercise {
             self.status = ExerciseStatus::Completed;
             self.finished_elapsed_ms = Some(self.started.elapsed().as_millis() as u64);
             self.feedback = feedback;
+        }
+    }
+
+    /// Pitch classes to dot on the keyboard as a hint (empty for ear
+    /// training). Respects the progression's current chord.
+    pub fn hint_pcs(&self) -> Vec<u8> {
+        let mut pcs: Vec<u8> = match &self.inner {
+            Inner::Interval { expected, .. } => expected.iter().copied().collect(),
+            Inner::Chord { expected_pcs, .. } => expected_pcs.clone(),
+            Inner::Scale {
+                expected_pcs,
+                step,
+                degree_drill,
+                target_degree,
+                ..
+            } => {
+                if *degree_drill {
+                    vec![expected_pcs[*target_degree % 7]]
+                } else {
+                    vec![expected_pcs[*step % expected_pcs.len()]]
+                }
+            }
+            Inner::Progression {
+                chords, detected, ..
+            } => chords
+                .get(*detected)
+                .map(|c| c.pcs.clone())
+                .unwrap_or_default(),
+            Inner::EarTraining { .. } => Vec::new(),
+        };
+        pcs.sort_unstable();
+        pcs.dedup();
+        pcs
+    }
+
+    /// Audio demonstration for the exercise target (Hear button).
+    pub fn demo_audio(&self) -> Option<(Vec<Vec<u8>>, f32)> {
+        match &self.inner {
+            Inner::Interval {
+                root_pc,
+                semitones,
+                up,
+                ..
+            } => {
+                let root_midi = 60i32 + *root_pc as i32;
+                let target_midi = if *up {
+                    root_midi + *semitones as i32
+                } else {
+                    root_midi - *semitones as i32
+                };
+                Some((
+                    vec![
+                        vec![root_midi.clamp(0, 127) as u8],
+                        vec![target_midi.clamp(0, 127) as u8],
+                    ],
+                    0.55,
+                ))
+            }
+            Inner::Chord {
+                root_pc,
+                quality_index,
+                inversion,
+                ..
+            } => {
+                let q = &QUALITIES[*quality_index];
+                let notes = crate::chord_builder::voiced_midi(*root_pc, q.intervals, *inversion);
+                Some((vec![notes], 1.1))
+            }
+            Inner::Scale {
+                root_pc,
+                scale_index,
+                ..
+            } => {
+                let scale = &theory::SCALES[*scale_index];
+                let root_midi = 60i32 + *root_pc as i32;
+                let mut blocks: Vec<Vec<u8>> = scale
+                    .intervals
+                    .iter()
+                    .map(|i| vec![(root_midi + *i as i32).clamp(0, 127) as u8])
+                    .collect();
+                blocks.push(vec![(root_midi + 12).clamp(0, 127) as u8]);
+                Some((blocks, 0.32))
+            }
+            Inner::Progression { chords, .. } => {
+                let blocks: Vec<Vec<u8>> = chords
+                    .iter()
+                    .map(|chord| audio::pcs_to_midi(&chord.pcs))
+                    .collect();
+                Some((blocks, 0.8))
+            }
+            Inner::EarTraining {
+                blocks, step_ms, ..
+            } => Some((blocks.clone(), *step_ms as f32 / 1000.0)),
         }
     }
 
@@ -1432,9 +1739,20 @@ impl Exercise {
         }
         let was_complete = false;
         let (correct, options, target_label, root_name, kind) = match &self.inner {
-            Inner::EarTraining { correct_option, options, target_label, root_name, kind, .. } => {
-                (*correct_option, options.clone(), target_label.clone(), root_name.clone(), *kind)
-            }
+            Inner::EarTraining {
+                correct_option,
+                options,
+                target_label,
+                root_name,
+                kind,
+                ..
+            } => (
+                *correct_option,
+                options.clone(),
+                target_label.clone(),
+                root_name.clone(),
+                *kind,
+            ),
             _ => return false,
         };
         let Some(label) = options.get(option).cloned() else {
@@ -1519,7 +1837,10 @@ mod tests {
     }
 
     fn note_on(ex: &mut Exercise, note: u8) -> bool {
-        ex.handle_midi(MidiEvent::NoteOn { note, velocity: 100 })
+        ex.handle_midi(MidiEvent::NoteOn {
+            note,
+            velocity: 100,
+        })
     }
 
     fn note_off(ex: &mut Exercise, note: u8) -> bool {

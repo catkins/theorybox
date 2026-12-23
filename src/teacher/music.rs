@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Shared deterministic music-theory helpers for the Teacher mode.
 //!
 //! Everything here delegates to the existing theory engine (`crate::theory`,
@@ -6,7 +7,7 @@
 
 use crate::chord_builder::QUALITIES;
 use crate::intervals::INTERVALS;
-use crate::theory::{self, Key, Scale, SCALES, SHARP_NAMES, FLAT_NAMES};
+use crate::theory::{self, Key, Scale, FLAT_NAMES, SCALES, SHARP_NAMES};
 
 /// Parse a note name without an octave (e.g. `C`, `F#`, `Bb`, `Ebb`).
 pub fn note_pc(name: &str) -> Option<u8> {
@@ -102,7 +103,10 @@ pub fn key_from_parts(root: &str, mode: &str) -> Option<Key> {
 /// Find a chord quality by suffix, display name or friendly alias.
 pub fn quality_index(name: &str) -> Option<usize> {
     let lower = name.trim().to_ascii_lowercase();
-    let compact: String = lower.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').collect();
+    let compact: String = lower
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
+        .collect();
     let alias = match compact.as_str() {
         "maj" | "major" | "majortriad" | "" => Some("Major triad"),
         "min" | "minor" | "minortriad" | "m" => Some("Minor triad"),
@@ -131,17 +135,20 @@ pub fn quality_index(name: &str) -> Option<usize> {
 pub fn quality_label(index: usize) -> &'static str {
     QUALITIES
         .get(index)
-        .map(|q| if q.suffix.is_empty() { "major" } else { q.suffix })
+        .map(|q| {
+            if q.suffix.is_empty() {
+                "major"
+            } else {
+                q.suffix
+            }
+        })
         .unwrap_or("major")
 }
 
 /// Find a scale by display name or common alias.
 pub fn scale_index(name: &str) -> Option<usize> {
     let lower = name.trim().to_ascii_lowercase();
-    let compact: String = lower
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let compact: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     let alias = match compact.as_str() {
         "major" | "ionian" => Some("Major"),
         "naturalminor" | "natural minor" | "minor" | "aeolian" => Some("Natural Minor"),
@@ -157,7 +164,9 @@ pub fn scale_index(name: &str) -> Option<usize> {
     if let Some(display) = alias {
         return SCALES.iter().position(|s| s.name == display);
     }
-    SCALES.iter().position(|s| s.name.eq_ignore_ascii_case(name.trim()))
+    SCALES
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(name.trim()))
 }
 
 pub fn scale(index: usize) -> Option<&'static Scale> {
@@ -303,7 +312,11 @@ pub fn scale_info(root: &str, scale_index: usize) -> Option<(String, Vec<String>
 }
 
 /// Find a built-in progression by name or index in a mode.
-pub fn progression_index(mode: theory::Mode, name_or_index: &str, index_hint: Option<usize>) -> Option<usize> {
+pub fn progression_index(
+    mode: theory::Mode,
+    name_or_index: &str,
+    index_hint: Option<usize>,
+) -> Option<usize> {
     let list = theory::progressions_for(mode);
     if let Some(index) = index_hint {
         if index < list.len() {
@@ -332,16 +345,14 @@ pub fn progression_index(mode: theory::Mode, name_or_index: &str, index_hint: Op
 }
 
 /// Build a Playback command's MIDI blocks from string notes/chords.
-pub fn parse_note_blocks(
-    notes: &[String],
-    chords: &[Vec<String>],
-) -> Result<Vec<Vec<u8>>, String> {
+pub fn parse_note_blocks(notes: &[String], chords: &[Vec<String>]) -> Result<Vec<Vec<u8>>, String> {
     let mut blocks = Vec::new();
     if !chords.is_empty() {
         for chord in chords {
             let mut block = Vec::new();
             for note in chord {
-                block.push(note_midi(note).ok_or_else(|| format!("invalid pitched note '{note}'"))?);
+                block
+                    .push(note_midi(note).ok_or_else(|| format!("invalid pitched note '{note}'"))?);
             }
             if block.is_empty() {
                 return Err("chord blocks must contain at least one note".into());
@@ -398,10 +409,22 @@ mod tests {
         assert_eq!(quality_index("minor7").map(quality_label), Some("m7"));
         assert_eq!(quality_index("dominant 7th").map(quality_label), Some("7"));
         assert_eq!(quality_index("maj7").map(quality_label), Some("maj7"));
-        assert_eq!(scale_index("natural minor").map(|i| SCALES[i].name), Some("Natural Minor"));
-        assert_eq!(interval_index("M3").map(|i| INTERVALS[i].0), Some("Major 3rd"));
-        assert_eq!(interval_index("m3").map(|i| INTERVALS[i].0), Some("Minor 3rd"));
-        assert_eq!(interval_index("7").map(|i| INTERVALS[i].0), Some("Perfect 5th"));
+        assert_eq!(
+            scale_index("natural minor").map(|i| SCALES[i].name),
+            Some("Natural Minor")
+        );
+        assert_eq!(
+            interval_index("M3").map(|i| INTERVALS[i].0),
+            Some("Major 3rd")
+        );
+        assert_eq!(
+            interval_index("m3").map(|i| INTERVALS[i].0),
+            Some("Minor 3rd")
+        );
+        assert_eq!(
+            interval_index("7").map(|i| INTERVALS[i].0),
+            Some("Perfect 5th")
+        );
     }
 
     #[test]

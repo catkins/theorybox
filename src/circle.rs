@@ -56,6 +56,29 @@ pub fn render_circle<T: 'static>(
     center_label: &str,
     center_sublabel: &str,
 ) -> impl IntoElement {
+    render_circle_with(
+        cx,
+        selected_pc,
+        style,
+        on_select,
+        center_label,
+        center_sublabel,
+    )
+}
+
+/// Same widget with a clonable closure callback, for callers that need to
+/// capture surrounding state (such as a component id in the Teacher renderer).
+pub fn render_circle_with<T: 'static, F>(
+    cx: &mut Context<T>,
+    selected_pc: u8,
+    style: CircleStyle,
+    on_select: F,
+    center_label: &str,
+    center_sublabel: &str,
+) -> impl IntoElement
+where
+    F: Fn(&mut T, u8, &mut Context<T>) + Clone + 'static,
+{
     let entity = cx.entity();
     let selected_pc = selected_pc % 12;
     let center = style.diameter / 2.0;
@@ -69,6 +92,7 @@ pub fn render_circle<T: 'static>(
         let top = center + style.radius * angle.sin() - style.node / 2.0;
         let selected = pc == selected_pc;
         let node_entity = entity.clone();
+        let node_on_select = on_select.clone();
         let text_color = if selected {
             theme::ACCENT_BRIGHT
         } else {
@@ -124,6 +148,7 @@ pub fn render_circle<T: 'static>(
                 .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
                 .active(|s| s.opacity(0.85))
                 .on_click(move |_, _, cx| {
+                    let on_select = node_on_select.clone();
                     node_entity.update(cx, |view, cx| on_select(view, pc, cx));
                 })
                 .child(label)
