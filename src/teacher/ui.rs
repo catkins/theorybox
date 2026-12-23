@@ -23,12 +23,16 @@ use crate::staff::{self, NoteState, StaffChord, StaffScaleNote};
 use crate::teacher::credentials::{self, CredentialSource};
 use crate::teacher::exercise::{Exercise, ExerciseResult, ExerciseSpec, ExerciseStatus};
 use crate::teacher::fixtures;
+use crate::teacher::history::{self, LessonSummary};
 use crate::teacher::music;
 use crate::teacher::progress::TranscriptRole;
 use crate::teacher::protocol::{
     ActionDef, ClientAction, Component, ComponentSpec, ServerMessage, Surface, SurfaceStore,
 };
-use crate::teacher::runtime::{AgentEvent, AgentStatus, StudentEvent, TeacherRuntimeHandle};
+use crate::teacher::runtime::{
+    AgentEvent, AgentStatus, RuntimeCommand, StudentEvent, TeacherRuntimeHandle,
+};
+use crate::teacher::settings::{self, ModelSource};
 use crate::theme;
 use crate::theory::{self, Chord, Key};
 use crate::tonnetz::{Transform, Triad, TriadQuality};
@@ -91,6 +95,15 @@ pub struct TeacherWorkspace {
     credential_source: String,
     credential_error: Option<String>,
     credential_notice: Option<String>,
+    current_model: String,
+    model_input: String,
+    model_focus: bool,
+    model_source: String,
+    model_error: Option<String>,
+    thinking_phase: u64,
+    saved_lessons: Vec<LessonSummary>,
+    confirm_reset_session: bool,
+    confirm_clear_progress: bool,
 }
 
 impl TeacherWorkspace {
@@ -124,6 +137,15 @@ impl TeacherWorkspace {
             credential_source: "Not configured".into(),
             credential_error: None,
             credential_notice: None,
+            current_model: settings::DEFAULT_MODEL.to_string(),
+            model_input: String::new(),
+            model_focus: false,
+            model_source: ModelSource::Default.label().to_string(),
+            model_error: None,
+            thinking_phase: 0,
+            saved_lessons: Vec::new(),
+            confirm_reset_session: false,
+            confirm_clear_progress: false,
         };
         // Runtime events are polled on the foreground executor; inference
         // itself lives on the runtime's own thread.
@@ -152,8 +174,14 @@ impl TeacherWorkspace {
             self.apply_event(event);
             any = true;
         }
-        if any {
-            self.chat_scroll.scroll_to_bottom();
+        let animating = self.status == AgentStatus::Thinking;
+        if animating {
+            self.thinking_phase = self.thinking_phase.wrapping_add(1);
+        }
+        if any || animating {
+            if any {
+                self.chat_scroll.scroll_to_bottom();
+            }
             cx.notify();
         }
         any
@@ -163,6 +191,8 @@ impl TeacherWorkspace {
         match event {
             AgentEvent::Snapshot(snapshot) => {
                 self.backend_label = snapshot.backend;
+                self.current_model = snapshot.model;
+                self.saved_lessons = snapshot.lessons;
                 self.surfaces =
                     SurfaceStore::from_surfaces(snapshot.surfaces, snapshot.active_surface);
                 self.transcript = snapshot
@@ -175,12 +205,16 @@ impl TeacherWorkspace {
                     })
                     .collect();
                 self.sync_exercises_from_surfaces();
+                self.lesson_scroll
+                    .set_offset(gpui_kit::point(px(0.0), px(0.0)));
+                self.chat_scroll.scroll_to_bottom();
             }
             AgentEvent::Status(status) => self.status = status,
             AgentEvent::TurnStarted => {
                 self.busy = true;
                 self.status = AgentStatus::Thinking;
                 self.active_tool = None;
+                self.thinking_phase = 0;
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
@@ -539,6 +573,12 @@ impl TeacherWorkspace {
             text: text.clone(),
             streaming: false,
         });
+        // Show an immediate thinking state even before the runtime's first
+        // event arrives on the next poll.
+        self.busy = true;
+        self.status = AgentStatus::Thinking;
+        self.active_tool = None;
+        self.thinking_phase = 0;
         self.runtime.send_message(text);
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
@@ -565,7 +605,13 @@ impl TeacherWorkspace {
         // Clipboard paste is the expected way to enter an API key.
         if event.keystroke.modifiers.platform && !event.keystroke.modifiers.control && key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                if self.credential_focus {
+                if self.model_focus {
+                    let filtered: String = text
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && !c.is_control())
+                        .collect();
+                    self.model_input.push_str(&filtered);
+                } else if self.credential_focus {
                     let filtered: String = text
                         .chars()
                         .filter(|c| !c.is_whitespace() && !c.is_control())
@@ -586,6 +632,21 @@ impl TeacherWorkspace {
         }
         if event.keystroke.modifiers.platform {
             return false;
+        }
+        if self.model_focus {
+            if key == "escape" {
+                self.model_focus = false;
+                window.focus(&self.lesson_focus, cx);
+                cx.notify();
+                return true;
+            }
+            if key == "enter" {
+                self.save_model_selection(cx);
+                return true;
+            }
+            edit_field(&mut self.model_input, event);
+            cx.notify();
+            return true;
         }
         if self.credential_focus {
             if key == "escape" {
@@ -848,6 +909,13 @@ impl TeacherWorkspace {
 
     fn refresh_credentials_status(&mut self) {
         self.credential_error = None;
+        self.model_error = None;
+        let (model, model_source) = settings::current_model_info();
+        self.current_model = model.clone();
+        self.model_source = model_source.label().to_string();
+        if !self.model_focus {
+            self.model_input = model;
+        }
         match credentials::credential_source() {
             Ok(source) => {
                 self.credential_has_stored = source == CredentialSource::Keychain;
@@ -871,8 +939,12 @@ impl TeacherWorkspace {
             self.refresh_credentials_status();
         } else {
             self.credential_focus = false;
+            self.model_focus = false;
             self.credential_error = None;
             self.credential_notice = None;
+            self.model_error = None;
+            self.confirm_reset_session = false;
+            self.confirm_clear_progress = false;
         }
         cx.notify();
     }
@@ -882,6 +954,7 @@ impl TeacherWorkspace {
             Ok(()) => {
                 self.credential_key_input.clear();
                 self.credential_focus = false;
+                self.model_focus = false;
                 self.credential_has_stored = true;
                 self.credential_source = CredentialSource::Keychain.label().to_string();
                 self.credential_error = None;
@@ -901,6 +974,91 @@ impl TeacherWorkspace {
                 cx.notify();
             }
         }
+    }
+
+    fn save_model_selection(&mut self, cx: &mut Context<Self>) {
+        match settings::save_model(&self.model_input) {
+            Ok(model) => {
+                self.current_model = model.clone();
+                self.model_input = model.clone();
+                self.model_focus = false;
+                self.model_source = ModelSource::Saved.label().to_string();
+                self.model_error = None;
+                self.show_credentials = false;
+                self.chat_scroll.scroll_to_bottom();
+                self.transcript.push(ChatDisplay {
+                    role: TranscriptRole::System,
+                    text: format!("Using OpenCode Go model **{model}**."),
+                    streaming: false,
+                });
+                self.reconnect_runtime(cx);
+            }
+            Err(err) => {
+                self.model_error = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_model_preset(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.model_input = model.to_string();
+        self.save_model_selection(cx);
+    }
+
+    fn reset_session(&mut self, cx: &mut Context<Self>) {
+        if !self.confirm_reset_session {
+            self.confirm_reset_session = true;
+            self.confirm_clear_progress = false;
+            cx.notify();
+            return;
+        }
+        self.confirm_reset_session = false;
+        self.confirm_clear_progress = false;
+        self.show_credentials = false;
+        self.credential_focus = false;
+        self.model_focus = false;
+        self.busy = false;
+        self.status = AgentStatus::Idle;
+        self.active_tool = None;
+        self.thinking_phase = 0;
+        self.runtime.send(RuntimeCommand::ResetSession);
+        cx.notify();
+    }
+
+    fn clear_progress(&mut self, cx: &mut Context<Self>) {
+        if !self.confirm_clear_progress {
+            self.confirm_clear_progress = true;
+            self.confirm_reset_session = false;
+            cx.notify();
+            return;
+        }
+        self.confirm_clear_progress = false;
+        self.confirm_reset_session = false;
+        self.show_credentials = false;
+        self.credential_focus = false;
+        self.model_focus = false;
+        self.busy = false;
+        self.status = AgentStatus::Idle;
+        self.active_tool = None;
+        self.thinking_phase = 0;
+        self.runtime.send(RuntimeCommand::ResetProgress);
+        cx.notify();
+    }
+
+    fn resume_lesson(&mut self, lesson_id: &str, cx: &mut Context<Self>) {
+        self.show_credentials = false;
+        self.credential_focus = false;
+        self.model_focus = false;
+        self.confirm_reset_session = false;
+        self.confirm_clear_progress = false;
+        self.busy = false;
+        self.status = AgentStatus::Idle;
+        self.active_tool = None;
+        self.thinking_phase = 0;
+        self.runtime.send(RuntimeCommand::ResumeLesson {
+            lesson_id: lesson_id.to_string(),
+        });
+        cx.notify();
     }
 
     fn remove_credential_key(&mut self, cx: &mut Context<Self>) {
@@ -939,6 +1097,7 @@ impl TeacherWorkspace {
         self.busy = false;
         self.status = AgentStatus::Idle;
         self.active_tool = None;
+        self.thinking_phase = 0;
         self.backend_label = "Connecting…".into();
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
@@ -977,7 +1136,41 @@ impl TeacherWorkspace {
         self.credential_has_stored = false;
         self.credential_error = None;
         self.credential_notice = None;
+        self.model_source = ModelSource::Default.label().to_string();
+        self.model_input = self.current_model.clone();
+        self.model_error = None;
         cx.notify();
+    }
+
+    pub fn current_model(&self) -> &str {
+        &self.current_model
+    }
+
+    pub fn saved_lesson_ids(&self) -> Vec<String> {
+        self.saved_lessons
+            .iter()
+            .map(|lesson| lesson.id.clone())
+            .collect()
+    }
+
+    pub fn saved_lesson_titles(&self) -> Vec<String> {
+        self.saved_lessons
+            .iter()
+            .map(|lesson| lesson.title.clone())
+            .collect()
+    }
+
+    pub fn sim_reset_session(&mut self, cx: &mut Context<Self>) {
+        self.confirm_reset_session = true;
+        self.reset_session(cx);
+    }
+
+    pub fn sim_resume_lesson(&mut self, lesson_id: &str, cx: &mut Context<Self>) {
+        self.resume_lesson(lesson_id, cx);
+    }
+
+    pub fn thinking_phase(&self) -> u64 {
+        self.thinking_phase
     }
 
     pub fn credentials_panel_open(&self) -> bool {
@@ -1053,6 +1246,7 @@ impl TeacherWorkspace {
     pub fn focus_piano(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface_input_focus = None;
         self.credential_focus = false;
+        self.model_focus = false;
         window.focus(&self.lesson_focus, cx);
         cx.notify();
     }
@@ -1301,6 +1495,75 @@ impl TeacherWorkspace {
             )
             .child(crate::exercise::section_label("TRY ASKING"))
             .child(div().flex().flex_col().gap_2().children(prompts))
+            .when(!self.saved_lessons.is_empty(), |this| {
+                let rows: Vec<AnyElement> = self
+                    .saved_lessons
+                    .iter()
+                    .take(4)
+                    .map(|lesson| {
+                        let entity = entity.clone();
+                        let lesson_id = lesson.id.clone();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(lesson.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .child(format!(
+                                                "{} · {} prompt{}",
+                                                history::relative_time(lesson.updated_at_ms),
+                                                lesson.exchanges,
+                                                if lesson.exchanges == 1 { "" } else { "s" }
+                                            )),
+                                    ),
+                            )
+                            .child(ws_button(
+                                format!("teacher-empty-resume-{}", lesson.id),
+                                "Resume",
+                                false,
+                                false,
+                                move |_, _, cx| {
+                                    let lesson_id = lesson_id.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.resume_lesson(&lesson_id, cx)
+                                    });
+                                },
+                            ))
+                            .into_any_element()
+                    })
+                    .collect();
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(crate::exercise::section_label("RESUME A RECENT LESSON"))
+                        .children(rows),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1429,6 +1692,7 @@ impl TeacherWorkspace {
                     input_entity.update(cx, |this, cx| {
                         this.surface_input_focus = None;
                         this.credential_focus = true;
+                        this.model_focus = false;
                         this.credential_error = None;
                         cx.notify();
                     });
@@ -1491,16 +1755,342 @@ impl TeacherWorkspace {
                 .child("⌘V paste · Enter saves · Esc returns to the lesson. Saving reconnects the teacher without restarting the app.")
                 .into_any_element(),
         );
+        // ---- Model picker ----
+        rows.push(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .bg(rgb(theme::BORDER))
+                .my_1()
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::exercise::section_label("OPENCODE GO MODEL"))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme::ACCENT_BRIGHT))
+                        .child(format!(
+                            "Currently using {} ({})",
+                            self.current_model, self.model_source
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Pick a preset or type any OpenCode Go model id. Saved in teacher_settings.json; THEORYBOX_TEACHER_MODEL is the fallback when no in-app model is set."),
+                )
+                .into_any_element(),
+        );
+        let model_entity = entity.clone();
+        let model_focus_handle = self.input_focus.clone();
+        let model_text = if self.model_input.is_empty() {
+            div()
+                .text_sm()
+                .text_color(rgb(theme::TEXT_FAINT))
+                .child("glm-5.3")
+        } else {
+            div().text_sm().text_color(rgb(theme::TEXT)).child(format!(
+                "{}{}",
+                self.model_input,
+                if self.model_focus { "▍" } else { "" }
+            ))
+        };
+        rows.push(
+            div()
+                .id("teacher-model-input")
+                .debug_selector(|| "teacher-model-input".into())
+                .track_focus(&self.input_focus)
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(theme::SURFACE))
+                .border_1()
+                .border_color(rgb(if self.model_focus {
+                    theme::ACCENT
+                } else {
+                    theme::BORDER
+                }))
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    let focus = model_focus_handle.clone();
+                    window.focus(&focus, cx);
+                    model_entity.update(cx, |this, cx| {
+                        this.surface_input_focus = None;
+                        this.credential_focus = false;
+                        this.model_focus = true;
+                        this.model_error = None;
+                        cx.notify();
+                    });
+                })
+                .child(model_text)
+                .into_any_element(),
+        );
+        let presets: Vec<AnyElement> = settings::MODEL_PRESETS
+            .iter()
+            .map(|(id, label)| {
+                let selected = self.current_model == *id;
+                let entity = entity.clone();
+                let model_id = id.to_string();
+                div()
+                    .id(format!("teacher-model-preset-{id}"))
+                    .debug_selector({
+                        let id = id.to_string();
+                        move || format!("teacher-model-preset-{id}")
+                    })
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(if selected {
+                        theme::ACCENT_SOFT
+                    } else {
+                        theme::SURFACE_RAISED
+                    }))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::BORDER
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                    .active(|s| s.opacity(0.85))
+                    .text_size(px(10.0))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if selected {
+                        theme::ACCENT_BRIGHT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }))
+                    .on_click(move |_, _, cx| {
+                        let model = model_id.clone();
+                        entity.update(cx, |this, cx| this.apply_model_preset(&model, cx));
+                    })
+                    .child(label.to_string())
+                    .into_any_element()
+            })
+            .collect();
+        rows.push(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_1()
+                .children(presets)
+                .into_any_element(),
+        );
+        let save_model_entity = entity.clone();
+        rows.push(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(ws_button(
+                    "teacher-save-model".to_string(),
+                    "Save model",
+                    false,
+                    false,
+                    move |_, _, cx| {
+                        save_model_entity.update(cx, |this, cx| this.save_model_selection(cx));
+                    },
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Enter saves · presets apply immediately"),
+                )
+                .into_any_element(),
+        );
+        if let Some(error) = &self.model_error {
+            rows.push(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme::DANGER))
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        // ---- Lesson history ----
+        rows.push(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .bg(rgb(theme::BORDER))
+                .my_1()
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::exercise::section_label("LESSON HISTORY"))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(
+                            "Resetting a lesson archives it here so you can pick it back up later.",
+                        ),
+                )
+                .into_any_element(),
+        );
+        if self.saved_lessons.is_empty() {
+            rows.push(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("No archived lessons yet.")
+                    .into_any_element(),
+            );
+        } else {
+            for lesson in self.saved_lessons.iter().take(5) {
+                let entity = entity.clone();
+                let lesson_id = lesson.id.clone();
+                rows.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_lg()
+                        .bg(rgb(theme::SURFACE_RAISED))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme::TEXT))
+                                .child(lesson.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(format!(
+                                            "{} · {} prompt{} · {} surface{}",
+                                            history::relative_time(lesson.updated_at_ms),
+                                            lesson.exchanges,
+                                            if lesson.exchanges == 1 { "" } else { "s" },
+                                            lesson.surfaces,
+                                            if lesson.surfaces == 1 { "" } else { "s" }
+                                        )),
+                                )
+                                .child(ws_button(
+                                    format!("teacher-resume-{}", lesson.id),
+                                    "Resume",
+                                    false,
+                                    false,
+                                    move |_, _, cx| {
+                                        let lesson_id = lesson_id.clone();
+                                        entity.update(cx, |this, cx| {
+                                            this.resume_lesson(&lesson_id, cx)
+                                        });
+                                    },
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        // ---- Session actions ----
+        rows.push(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .bg(rgb(theme::BORDER))
+                .my_1()
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::exercise::section_label("SESSION"))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Resetting lesson & chat archives the current lesson first and keeps your progress history. Clearing progress cannot be undone."),
+                )
+                .into_any_element(),
+        );
+        let reset_entity = entity.clone();
+        let progress_entity = entity.clone();
+        rows.push(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(ws_button(
+                    "teacher-reset-session".to_string(),
+                    if self.confirm_reset_session {
+                        "Confirm reset lesson & chat"
+                    } else {
+                        "Reset lesson & chat"
+                    },
+                    false,
+                    true,
+                    move |_, _, cx| {
+                        reset_entity.update(cx, |this, cx| this.reset_session(cx));
+                    },
+                ))
+                .child(ws_button(
+                    "teacher-clear-progress".to_string(),
+                    if self.confirm_clear_progress {
+                        "Confirm clear progress"
+                    } else {
+                        "Clear progress history"
+                    },
+                    false,
+                    true,
+                    move |_, _, cx| {
+                        progress_entity.update(cx, |this, cx| this.clear_progress(cx));
+                    },
+                ))
+                .into_any_element(),
+        );
         div()
             .flex()
             .flex_col()
-            .gap_2()
             .px_3()
             .py_3()
             .bg(rgb(theme::SURFACE))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
-            .children(rows)
+            .child(
+                div()
+                    .id("teacher-settings-scroll")
+                    .debug_selector(|| "teacher-settings-scroll".into())
+                    .max_h(px(500.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(rows),
+            )
             .into_any_element()
     }
 
@@ -1523,12 +2113,42 @@ impl TeacherWorkspace {
         let entity = cx.entity();
         let input_has_focus = self.input_focus.is_focused(window)
             && self.surface_input_focus.is_none()
-            && !self.credential_focus;
+            && !self.credential_focus
+            && !self.model_focus;
+        let thinking_pulse = self.thinking_phase % 2 == 0;
         let status_label = match self.status {
-            AgentStatus::Idle => ("Ready", theme::SUCCESS),
-            AgentStatus::Thinking => ("Thinking…", theme::ACCENT_BRIGHT),
-            AgentStatus::WaitingForStudent => ("Waiting for you", theme::WARNING),
-            AgentStatus::Error => ("Error", theme::DANGER),
+            AgentStatus::Idle => (
+                "Ready",
+                theme::SUCCESS,
+                theme::SURFACE_RAISED,
+                theme::BORDER,
+                theme::TEXT_SECONDARY,
+            ),
+            AgentStatus::Thinking => (
+                "Thinking…",
+                if thinking_pulse {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::ACCENT
+                },
+                theme::ACCENT_DIM,
+                theme::ACCENT,
+                theme::ACCENT_BRIGHT,
+            ),
+            AgentStatus::WaitingForStudent => (
+                "Waiting for you",
+                theme::WARNING,
+                theme::SURFACE_RAISED,
+                theme::WARNING,
+                theme::WARNING,
+            ),
+            AgentStatus::Error => (
+                "Error",
+                theme::DANGER,
+                theme::DANGER_DIM,
+                0x5a2a2c,
+                theme::DANGER,
+            ),
         };
         let cancel_button: AnyElement = if self.busy {
             let entity = entity.clone();
@@ -1554,11 +2174,11 @@ impl TeacherWorkspace {
             let entity = entity.clone();
             let connected = self.backend_label.starts_with("OpenCode");
             let label = if self.show_credentials {
-                "Hide key"
+                "Close settings"
             } else if connected {
-                "🔑 Key"
+                "⚙ Model & Key"
             } else {
-                "🔑 Connect"
+                "⚙ Connect"
             };
             ws_button(
                 "teacher-toggle-credentials".to_string(),
@@ -1582,30 +2202,41 @@ impl TeacherWorkspace {
             .rev()
             .collect();
         let base_index = self.transcript.len().saturating_sub(retained.len());
-        let messages: Vec<AnyElement> = retained
+        let mut messages: Vec<AnyElement> = retained
             .into_iter()
             .enumerate()
             .map(|(offset, message)| render_chat_message(base_index + offset, message))
             .collect();
+        if self.status == AgentStatus::Thinking {
+            let writing = self
+                .transcript
+                .last()
+                .map(|message| message.role == TranscriptRole::Assistant && message.streaming)
+                .unwrap_or(false);
+            messages.push(render_thinking_bubble(
+                self.thinking_phase,
+                self.active_tool.as_deref(),
+                writing,
+            ));
+        }
 
-        let status_line: Option<AnyElement> = if let Some(tool) = &self.active_tool {
+        let status_line: Option<AnyElement> = if self.status == AgentStatus::WaitingForStudent {
             Some(
                 div()
+                    .mx_3()
+                    .mb_2()
                     .px_3()
-                    .pb_2()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(theme::SURFACE_RAISED))
+                    .border_1()
+                    .border_color(rgb(theme::WARNING))
                     .text_size(px(11.0))
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(format!("Using {tool}…"))
-                    .into_any_element(),
-            )
-        } else if self.status == AgentStatus::WaitingForStudent {
-            Some(
-                div()
-                    .px_3()
-                    .pb_2()
-                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme::WARNING))
-                    .child("Waiting for your answer — play on the keyboard or on-screen piano.")
+                    .child(
+                        "Waiting for your answer — play on the keyboard, on-screen piano or MIDI.",
+                    )
                     .into_any_element(),
             )
         } else {
@@ -1642,13 +2273,20 @@ impl TeacherWorkspace {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .min_w(px(0.0))
                             .child(crate::exercise::section_label("TEACHER"))
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(status_label.2))
+                                    .border_1()
+                                    .border_color(rgb(status_label.3))
                                     .child(
                                         div()
                                             .w(px(6.0))
@@ -1659,9 +2297,22 @@ impl TeacherWorkspace {
                                     .child(
                                         div()
                                             .text_size(px(11.0))
-                                            .text_color(rgb(theme::TEXT_SECONDARY))
+                                            .font_weight(if self.status == AgentStatus::Thinking {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(rgb(status_label.4))
                                             .child(status_label.0),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(128.0))
+                                    .overflow_hidden()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("Model: {}", self.current_model)),
                             ),
                     )
                     .child(
@@ -1747,14 +2398,22 @@ impl TeacherWorkspace {
                                         input_entity.update(cx, |this, cx| {
                                             this.surface_input_focus = None;
                                             this.credential_focus = false;
+                                            this.model_focus = false;
                                             cx.notify();
                                         });
                                     })
                                     .child(if self.chat_input.is_empty() {
+                                        let placeholder = match self.status {
+                                            AgentStatus::Thinking => {
+                                                "Teacher is thinking — type to interrupt…"
+                                            }
+                                            AgentStatus::WaitingForStudent => "Waiting for your answer…",
+                                            _ => "Ask your teacher…",
+                                        };
                                         div()
                                             .text_sm()
                                             .text_color(rgb(theme::TEXT_FAINT))
-                                            .child("Ask your teacher…")
+                                            .child(placeholder)
                                     } else {
                                         div()
                                             .text_sm()
@@ -2225,6 +2884,7 @@ impl TeacherWorkspace {
                                             action,
                                         });
                                         this.credential_focus = false;
+                                        this.model_focus = false;
                                         cx.notify();
                                     });
                                 }
@@ -3419,6 +4079,122 @@ fn paragraph(text: &str, color: u32, size: f32) -> impl IntoElement {
                 line.to_string()
             })
         }))
+}
+
+fn tool_activity_label(tool: Option<&str>, writing: bool) -> (&'static str, String) {
+    match tool {
+        Some("create_surface" | "update_components" | "update_data_model" | "delete_surface") => (
+            "Designing your lesson",
+            "Updating the native lesson components".into(),
+        ),
+        Some("start_exercise") => (
+            "Setting up an exercise",
+            "Configuring the keyboard activity".into(),
+        ),
+        Some("await_interaction") => (
+            "Waiting for your answer",
+            "Listening for your keyboard or surface interaction".into(),
+        ),
+        Some("play_music") => (
+            "Preparing a demonstration",
+            "Synthesizing the audio example".into(),
+        ),
+        Some("query_theory") => (
+            "Checking music theory",
+            "Consulting the deterministic theory engine".into(),
+        ),
+        Some("get_exercise_results" | "get_student_progress") => (
+            "Reviewing your progress",
+            "Looking at recent exercise results".into(),
+        ),
+        Some(other) => ("Teacher is working", format!("Using {other}")),
+        None if writing => ("Teacher is writing", "Streaming the explanation…".into()),
+        None => (
+            "Teacher is thinking",
+            "Planning the next explanation or exercise…".into(),
+        ),
+    }
+}
+
+fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) -> AnyElement {
+    let (title, subtitle) = tool_activity_label(active_tool, writing);
+    let dots = (0..3usize).map(|i| {
+        let wave = ((phase / 2) as usize + i) % 6;
+        let color = match wave {
+            0 => theme::ACCENT_BRIGHT,
+            1 => 0x9db2f5,
+            _ => 0x3c4a68,
+        };
+        div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(color))
+    });
+    div()
+        .id("teacher-thinking-bubble")
+        .debug_selector(|| "teacher-thinking-bubble".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded_lg()
+        .bg(rgb(theme::SURFACE))
+        .border_1()
+        .border_color(rgb(theme::ACCENT))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::ACCENT_BRIGHT))
+                        .child("TEACHER"),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgb(theme::ACCENT_SOFT)))
+                .child(
+                    div()
+                        .px_2()
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(rgb(theme::ACCENT_DIM))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::ACCENT_BRIGHT))
+                        .child("IN PROGRESS"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div().flex().flex_row().items_center().gap(px(4.0)).child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(dots),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT))
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(subtitle),
+        )
+        .into_any_element()
 }
 
 fn render_chat_message(index: usize, message: &ChatDisplay) -> AnyElement {

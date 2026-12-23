@@ -4,8 +4,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use gpui_kit::{
-    canvas, div, point, prelude::*, px, rgb, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, PathBuilder, Render, Window,
+    canvas, div, point, prelude::*, px, rgb, AnyElement, ClickEvent, Context, ElementId, Entity,
+    FocusHandle, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, PathBuilder, Render, Window,
 };
 
 use crate::audio::{self, Ring, Waveform};
@@ -57,6 +57,18 @@ pub enum Mode {
     Teacher,
 }
 
+const MODES: [(Mode, &str, &str); 9] = [
+    (Mode::Teacher, "✦", "AI Teacher"),
+    (Mode::ChordTrainer, "♫", "Chord Progressions"),
+    (Mode::Scales, "♩", "Scales & Modes"),
+    (Mode::ChordBuilder, "♬", "Chord Builder"),
+    (Mode::Intervals, "↔", "Intervals"),
+    (Mode::RomanNumerals, "IV", "Roman Numerals"),
+    (Mode::EarTraining, "♪", "Ear Training"),
+    (Mode::VoiceLeading, "⇄", "Voice Leading"),
+    (Mode::Tonnetz, "△", "Tonnetz"),
+];
+
 pub struct TheoryBox {
     chord_trainer: Entity<ChordTrainer>,
     scales: Entity<ScalesTraining>,
@@ -68,6 +80,7 @@ pub struct TheoryBox {
     tonnetz: Entity<TonnetzTrainer>,
     teacher: Entity<TeacherWorkspace>,
     mode: Mode,
+    sidebar_collapsed: bool,
     focus_handle: FocusHandle,
 
     // USB hardware state
@@ -149,6 +162,7 @@ impl TheoryBox {
             tonnetz,
             teacher,
             mode: Mode::ChordTrainer,
+            sidebar_collapsed: false,
             focus_handle,
             usb_devices: Vec::new(),
             usb_error: None,
@@ -379,6 +393,23 @@ impl TheoryBox {
         self.voice_leading.update(cx, |v, cx| v.clear_held(cx));
         self.tonnetz.update(cx, |v, cx| v.clear_held(cx));
         self.teacher.update(cx, |v, cx| v.clear_held(cx));
+    }
+
+    /// Collapse or expand the left navigation sidebar.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed != collapsed {
+            self.sidebar_collapsed = collapsed;
+            cx.notify();
+        }
+    }
+
+    pub fn sidebar_collapsed(&self) -> bool {
+        self.sidebar_collapsed
     }
 
     /// Switch the active training mode.
@@ -863,7 +894,10 @@ impl TheoryBox {
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.sidebar_collapsed {
+            return self.render_collapsed_sidebar(cx);
+        }
         let scope = self.render_scope(cx);
         let listening_port = self.listening_port.clone();
         let status = if self.listening_port.is_some() {
@@ -1071,20 +1105,40 @@ impl TheoryBox {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(section_label("MODE"))
+                    .child({
+                        let collapse_entity = cx.entity();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(section_label("MODE"))
+                            .child(
+                                div()
+                                    .id("sidebar-collapse")
+                                    .debug_selector(|| "sidebar-collapse".into())
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_md()
+                                    .bg(rgb(theme::SURFACE_RAISED))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                    .active(|s| s.opacity(0.85))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .on_click(move |_, _, cx| {
+                                        collapse_entity.update(cx, |this, cx| {
+                                            this.toggle_sidebar(cx);
+                                        });
+                                    })
+                                    .child("‹ Collapse"),
+                            )
+                    })
                     .children({
-                        let modes = [
-                            (Mode::Teacher, "✦", "AI Teacher"),
-                            (Mode::ChordTrainer, "♫", "Chord Progressions"),
-                            (Mode::Scales, "♩", "Scales & Modes"),
-                            (Mode::ChordBuilder, "♬", "Chord Builder"),
-                            (Mode::Intervals, "↔", "Intervals"),
-                            (Mode::RomanNumerals, "IV", "Roman Numerals"),
-                            (Mode::EarTraining, "♪", "Ear Training"),
-                            (Mode::VoiceLeading, "⇄", "Voice Leading"),
-                            (Mode::Tonnetz, "△", "Tonnetz"),
-                        ];
-                        modes.into_iter().enumerate().map(move |(i, (mode, icon, title))| {
+                        MODES.into_iter().enumerate().map(move |(i, (mode, icon, title))| {
                             let selected = self.mode == mode;
                             let entity = cx.entity();
                             div()
@@ -1358,6 +1412,140 @@ impl TheoryBox {
                     ),
                 )
             )
+            .into_any_element()
+    }
+
+    fn render_collapsed_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let expand_entity = cx.entity();
+        let mode_buttons: Vec<AnyElement> = MODES
+            .into_iter()
+            .enumerate()
+            .map(|(i, (mode, icon, _title))| {
+                let selected = self.mode == mode;
+                let entity = cx.entity();
+                div()
+                    .id(("mode-rail", i))
+                    .debug_selector(move || format!("mode-rail-{i}"))
+                    .w(px(40.0))
+                    .h(px(34.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .bg(rgb(if selected {
+                        theme::ACCENT_DIM
+                    } else {
+                        theme::SURFACE_RAISED
+                    }))
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::BORDER
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                    .active(|s| s.opacity(0.85))
+                    .text_size(px(14.0))
+                    .text_color(rgb(if selected {
+                        theme::ACCENT_BRIGHT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.set_mode(mode, cx));
+                    })
+                    .child(icon)
+                    .into_any_element()
+            })
+            .collect();
+        let status_dot = if self.listening_port.is_some() {
+            theme::SUCCESS
+        } else if self.midi_error.is_some() {
+            theme::WARNING
+        } else {
+            theme::TEXT_FAINT
+        };
+        div()
+            .id("sidebar-collapsed")
+            .debug_selector(|| "sidebar-collapsed".into())
+            .w(px(72.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .pb_3()
+            .bg(rgb(theme::SIDEBAR_BG))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .id("sidebar-collapsed-drag")
+                    .w_full()
+                    .h(px(40.0))
+                    .flex_none()
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .id("sidebar-expand")
+                    .debug_selector(|| "sidebar-expand".into())
+                    .px_2()
+                    .py_1()
+                    .rounded_lg()
+                    .bg(rgb(theme::SURFACE_RAISED))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                    .active(|s| s.opacity(0.85))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .on_click(move |_, _, cx| {
+                        expand_entity.update(cx, |this, cx| {
+                            this.toggle_sidebar(cx);
+                        });
+                    })
+                    .child("› Expand"),
+            )
+            .child(div().w(px(32.0)).h(px(1.0)).bg(rgb(theme::BORDER)))
+            .children(mode_buttons)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(rgb(status_dot)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(8.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(if self.listening_port.is_some() {
+                                "MIDI"
+                            } else {
+                                "OFF"
+                            }),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

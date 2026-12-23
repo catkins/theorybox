@@ -20,7 +20,7 @@ pub enum TranscriptRole {
     System,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranscriptEntry {
     pub role: TranscriptRole,
     pub text: String,

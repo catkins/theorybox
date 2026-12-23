@@ -1037,6 +1037,13 @@ pub fn run(out_dir: &Path) -> Result<()> {
             cx,
         );
     });
+    sim.check(
+        sim.teacher_read(|t| {
+            t.status() == AgentStatus::Thinking && t.is_busy() && t.thinking_phase() == 0
+        }),
+        "sending a prompt immediately shows an animated teacher thinking state",
+    )?;
+    sim.screenshot("26-teacher-thinking")?;
     sim.wait_teacher(8_000, |t| {
         t.surfaces()
             .active()
@@ -1059,7 +1066,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
         }),
         "mock agent constructs the comparison lesson via A2UI tools",
     )?;
-    sim.screenshot("26-teacher-agent-lesson")?;
+    sim.screenshot("27-teacher-agent-lesson")?;
 
     // Student plays Cmaj7: the app evaluates locally and returns the result.
     sim.play_teacher_chord(&[60, 64, 67, 71], false);
@@ -1084,7 +1091,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "teacher adapts the exercise to a dominant seventh after the result",
     )?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_bottom(cx));
-    sim.screenshot("27-teacher-adaptive")?;
+    sim.screenshot("28-teacher-adaptive")?;
 
     // Student plays C7; the agent explains the difference in its final reply.
     sim.play_teacher_chord(&[60, 64, 67, 70], false);
@@ -1107,15 +1114,74 @@ pub fn run(out_dir: &Path) -> Result<()> {
         }),
         "teacher's final explanation reflects the completed lesson",
     )?;
-    sim.screenshot("28-teacher-lesson-complete")?;
+    sim.screenshot("29-teacher-lesson-complete")?;
+    sim.check(
+        sim.teacher_read(|t| t.current_model() == "glm-5.3"),
+        "teacher reports the active model (glm-5.3 default for the mock)",
+    )?;
 
-    // In-app credential panel (previewed without touching the real Keychain).
+    // In-app settings panel: Keychain key + model picker + history/reset
+    // (previewed without touching the real Keychain or settings file).
     sim.update_teacher(|t, cx| t.sim_show_credentials_panel(cx));
     sim.check(
         sim.teacher_read(|t| t.credentials_panel_open()),
-        "teacher shows the in-app OpenCode Go credential panel",
+        "teacher shows the in-app settings panel with key and model picker",
     )?;
-    sim.screenshot("29-teacher-credentials")?;
+    sim.screenshot("30-teacher-settings")?;
+
+    // Reset archives the lesson, clears the session and shows recent lessons.
+    sim.update_teacher(|t, cx| t.sim_reset_session(cx));
+    sim.wait_teacher(4_000, |t| {
+        t.surfaces().is_empty() && t.transcript_len() == 0 && !t.saved_lesson_ids().is_empty()
+    })?;
+    sim.check(
+        sim.teacher_read(|t| {
+            t.saved_lesson_titles()
+                .iter()
+                .any(|title| title == "Major seventh vs dominant seventh")
+        }),
+        "reset archives the completed lesson for later resumption",
+    )?;
+    sim.screenshot("31-teacher-reset-history")?;
+
+    // Resume the archived lesson into the workspace.
+    let lesson_id = sim.teacher_read(|t| t.saved_lesson_ids()[0].clone());
+    sim.update_teacher(|t, cx| t.sim_resume_lesson(&lesson_id, cx));
+    sim.wait_teacher(4_000, |t| {
+        t.surfaces()
+            .active()
+            .map(|s| s.id == "lesson-maj7-dom7")
+            .unwrap_or(false)
+            && t.last_assistant_text()
+                .map(|text| text.contains("That's it!"))
+                .unwrap_or(false)
+    })?;
+    sim.check(
+        sim.teacher_read(|t| t.saved_lesson_ids().is_empty()),
+        "resuming an archived lesson restores its surfaces and transcript",
+    )?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
+    sim.screenshot("32-teacher-resumed")?;
+
+    // Collapsible sidebar works globally, including while staying in Teacher.
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_sidebar_collapsed(true, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.cx.read(|app| sim.root.read(app).sidebar_collapsed()),
+        "sidebar collapses to a compact icon rail",
+    )?;
+    sim.screenshot("33-teacher-collapsed-sidebar")?;
+    sim.root.update(&mut sim.cx, |app, cx| {
+        app.set_mode(AppMode::Scales, cx);
+    });
+    sim.cx.run_until_parked();
+    sim.check(
+        sim.cx.read(|app| sim.root.read(app).sidebar_collapsed()),
+        "collapsed sidebar stays available across other modes",
+    )?;
+    sim.screenshot("34-collapsed-sidebar-scales")?;
 
     ensure!(sim.checks > 0, "simulation should have performed checks");
     println!(

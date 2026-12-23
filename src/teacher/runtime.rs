@@ -29,6 +29,7 @@ use tokio::sync::Notify;
 use crate::audio;
 use crate::chord_builder::QUALITIES;
 use crate::teacher::exercise::{ExerciseResult, ExerciseSpec};
+use crate::teacher::history::{self, ArchiveStore, LessonArchive, LessonSummary, SavedLesson};
 use crate::teacher::music;
 use crate::teacher::progress::{ProfileStore, StudentProgress, TeacherProfile, TranscriptEntry};
 use crate::teacher::protocol::{ClientAction, Component, ServerMessage, Surface, SurfaceStore};
@@ -43,6 +44,9 @@ pub enum RuntimeCommand {
     UserMessage(String),
     Cancel,
     Student(StudentEvent),
+    ResetSession,
+    ResetProgress,
+    ResumeLesson { lesson_id: String },
     Shutdown,
 }
 
@@ -86,6 +90,8 @@ pub struct Snapshot {
     pub surfaces: Vec<Surface>,
     pub active_surface: Option<String>,
     pub backend: String,
+    pub model: String,
+    pub lessons: Vec<LessonSummary>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +161,7 @@ impl TeacherRuntimeHandle {
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub profile_store: ProfileStore,
+    pub archive_store: ArchiveStore,
     pub load_profile: bool,
     pub persist: bool,
     pub max_turns: usize,
@@ -175,6 +182,7 @@ impl Default for RuntimeConfig {
             .clamp(5, 900);
         Self {
             profile_store: ProfileStore::from_env(),
+            archive_store: ArchiveStore::from_env(),
             load_profile: true,
             persist: true,
             max_turns,
@@ -188,6 +196,7 @@ impl RuntimeConfig {
     pub fn ephemeral() -> Self {
         Self {
             profile_store: ProfileStore::in_memory(),
+            archive_store: ArchiveStore::in_memory(),
             load_profile: false,
             persist: false,
             max_turns: 12,
@@ -217,6 +226,8 @@ struct SharedState {
     history: Vec<Message>,
     profile: TeacherProfile,
     profile_store: ProfileStore,
+    archive: LessonArchive,
+    archive_store: ArchiveStore,
     persist: bool,
     limits: Limits,
 }
@@ -249,13 +260,55 @@ impl SharedState {
         }
     }
 
-    fn snapshot(&self, backend: &str) -> Snapshot {
+    fn snapshot(&self, backend: &str, model: &str) -> Snapshot {
         Snapshot {
             transcript: self.transcript.clone(),
             surfaces: self.surfaces.surfaces().to_vec(),
             active_surface: self.surfaces.active_id().map(str::to_string),
             backend: backend.to_string(),
+            model: model.to_string(),
+            lessons: self.archive.summaries(),
         }
+    }
+
+    fn archive_current(&mut self) {
+        if self.surfaces.is_empty() && self.transcript.is_empty() {
+            return;
+        }
+        let lesson = SavedLesson {
+            id: history::new_lesson_id(),
+            title: history::derive_title(
+                self.surfaces.surfaces(),
+                self.surfaces.active_id(),
+                &self.transcript,
+            ),
+            updated_at_ms: crate::teacher::progress::now_ms(),
+            transcript: self.transcript.clone(),
+            surfaces: self.surfaces.surfaces().to_vec(),
+            active_surface: self.surfaces.active_id().map(str::to_string),
+        };
+        self.archive.add(lesson);
+        if let Err(err) = self.archive_store.save(&self.archive) {
+            eprintln!("TheoryBox Teacher: couldn't save lesson history: {err}");
+        }
+    }
+
+    fn reset_session(&mut self) {
+        self.surfaces = SurfaceStore::default();
+        self.active_exercise = None;
+        self.results.clear();
+        self.transcript.clear();
+        self.history.clear();
+        self.save();
+    }
+
+    fn resume_lesson(&mut self, lesson: SavedLesson) {
+        self.surfaces = SurfaceStore::from_surfaces(lesson.surfaces, lesson.active_surface);
+        self.transcript = lesson.transcript;
+        self.history = rebuild_history(&self.transcript);
+        self.active_exercise = None;
+        self.results.clear();
+        self.save();
     }
 }
 
@@ -348,19 +401,20 @@ struct ToolEnv {
 /// Build the live OpenCode Go teacher runtime. The model defaults to
 /// `glm-5.3` and can be configured with `THEORYBOX_TEACHER_MODEL`.
 pub fn spawn_live(config: RuntimeConfig) -> TeacherRuntimeHandle {
-    let model_name = std::env::var("THEORYBOX_TEACHER_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "glm-5.3".to_string());
     spawn_backend(config, move |shared, hub, sink, config| {
-        let api_key = crate::teacher::credentials::api_key_for_runtime().ok_or_else(|| {
-            "OpenCode Go is not configured. Open AI Teacher → Key and save your API key (stored in the macOS Keychain), or set OPENCODE_API_KEY.".to_string()
-        })?;
+        let model_name = crate::teacher::settings::current_model_info().0;
+        let Some(api_key) = crate::teacher::credentials::api_key_for_runtime() else {
+            return Ok((
+                None,
+                "OpenCode Go is not configured. Open Settings and save your API key (stored in the macOS Keychain), or set OPENCODE_API_KEY.".to_string(),
+                model_name,
+            ));
+        };
         let client = rig_core::providers::opencode::go_new(api_key);
         let model = client.completion(model_name.clone());
         let backend = format!("OpenCode Go · {model_name}");
         let agent = build_agent(model, &config, shared, hub, sink);
-        Ok((agent, backend))
+        Ok((Some(agent), backend, model_name))
     })
 }
 
@@ -374,7 +428,11 @@ pub fn spawn_mock(
     spawn_backend(config, move |shared, hub, sink, config| {
         let model = rig_core::Model::from_stream_turns(script);
         let agent = build_agent(model, &config, shared, hub, sink);
-        Ok((agent, "Scripted mock model".to_string()))
+        Ok((
+            Some(agent),
+            "Scripted mock model".to_string(),
+            crate::teacher::settings::DEFAULT_MODEL.to_string(),
+        ))
     })
 }
 
@@ -385,7 +443,7 @@ where
             Arc<InteractionHub>,
             EventSink,
             RuntimeConfig,
-        ) -> Result<(rig_agent::Agent, String), String>
+        ) -> Result<(Option<rig_agent::Agent>, String, String), String>
         + Send
         + 'static,
 {
@@ -426,6 +484,7 @@ where
                 let transcript = profile.transcript.clone();
                 let progress = profile.progress.clone();
                 let history = rebuild_history(&transcript);
+                let archive = config.archive_store.load();
                 let shared = Arc::new(Mutex::new(SharedState {
                     surfaces,
                     active_exercise: None,
@@ -435,6 +494,8 @@ where
                     history,
                     profile,
                     profile_store,
+                    archive,
+                    archive_store: config.archive_store.clone(),
                     persist: config.persist,
                     limits: Limits {
                         max_turns: config.max_turns,
@@ -444,16 +505,20 @@ where
                 let hub = Arc::new(InteractionHub::default());
                 let sink = EventSink { tx: event_tx };
                 let backend = build(shared.clone(), hub.clone(), sink.clone(), config.clone());
-                let (agent, backend_label) = match backend {
-                    Ok((agent, label)) => (Some(agent), label),
-                    Err(reason) => (None, reason),
+                let (agent, backend_label, model_label) = match backend {
+                    Ok((agent, label, model)) => (agent, label, model),
+                    Err(reason) => (
+                        None,
+                        reason,
+                        crate::teacher::settings::DEFAULT_MODEL.to_string(),
+                    ),
                 };
                 // Seed the loaded surfaces into the snapshot and seed the
                 // runtime's history / cache key with the persisted conversation.
                 let _ = conversation_id;
                 let snapshot = {
                     let guard = shared.lock().unwrap();
-                    guard.snapshot(&backend_label)
+                    guard.snapshot(&backend_label, &model_label)
                 };
                 sink.emit(AgentEvent::Snapshot(snapshot));
                 sink.emit(AgentEvent::Status(if agent.is_some() {
@@ -461,7 +526,7 @@ where
                 } else {
                     AgentStatus::Error
                 }));
-                run_loop(agent, backend_label, shared, hub, sink, cmd_rx).await;
+                run_loop(agent, backend_label, model_label, shared, hub, sink, cmd_rx).await;
             });
         })
         .expect("spawn teacher runtime thread");
@@ -508,9 +573,71 @@ where
 // Main loop
 // ---------------------------------------------------------------------------
 
+fn emit_snapshot(
+    shared: &Arc<Mutex<SharedState>>,
+    sink: &EventSink,
+    backend_label: &str,
+    model_label: &str,
+) {
+    let snapshot = {
+        let guard = shared.lock().unwrap();
+        guard.snapshot(backend_label, model_label)
+    };
+    sink.emit(AgentEvent::Snapshot(snapshot));
+    sink.emit(AgentEvent::Status(AgentStatus::Idle));
+}
+
+fn handle_reset_session(
+    shared: &Arc<Mutex<SharedState>>,
+    sink: &EventSink,
+    backend_label: &str,
+    model_label: &str,
+) {
+    {
+        let mut guard = shared.lock().unwrap();
+        guard.archive_current();
+        guard.reset_session();
+    }
+    emit_snapshot(shared, sink, backend_label, model_label);
+}
+
+fn handle_reset_progress(
+    shared: &Arc<Mutex<SharedState>>,
+    sink: &EventSink,
+    backend_label: &str,
+    model_label: &str,
+) {
+    {
+        let mut guard = shared.lock().unwrap();
+        guard.progress = crate::teacher::progress::StudentProgress::default();
+        guard.results.clear();
+        guard.save();
+    }
+    emit_snapshot(shared, sink, backend_label, model_label);
+}
+
+fn handle_resume_lesson(
+    lesson_id: &str,
+    shared: &Arc<Mutex<SharedState>>,
+    sink: &EventSink,
+    backend_label: &str,
+    model_label: &str,
+) {
+    {
+        let mut guard = shared.lock().unwrap();
+        guard.archive_current();
+        if let Some(lesson) = guard.archive.take(lesson_id) {
+            guard.archive_store.save(&guard.archive).ok();
+            guard.resume_lesson(lesson);
+        }
+    }
+    emit_snapshot(shared, sink, backend_label, model_label);
+}
+
 async fn run_loop(
     agent: Option<rig_agent::Agent>,
     backend_label: String,
+    model_label: String,
     shared: Arc<Mutex<SharedState>>,
     hub: Arc<InteractionHub>,
     sink: EventSink,
@@ -546,6 +673,33 @@ async fn run_loop(
                             record_student_event(&shared, &event);
                             hub.push(event);
                         }
+                        Some(RuntimeCommand::ResetSession) => {
+                            if let Some(handle) = turn.take() {
+                                handle.abort();
+                            }
+                            hub.clear();
+                            handle_reset_session(&shared, &sink, &backend_label, &model_label);
+                        }
+                        Some(RuntimeCommand::ResetProgress) => {
+                            if let Some(handle) = turn.take() {
+                                handle.abort();
+                            }
+                            hub.clear();
+                            handle_reset_progress(&shared, &sink, &backend_label, &model_label);
+                        }
+                        Some(RuntimeCommand::ResumeLesson { lesson_id }) => {
+                            if let Some(handle) = turn.take() {
+                                handle.abort();
+                            }
+                            hub.clear();
+                            handle_resume_lesson(
+                                &lesson_id,
+                                &shared,
+                                &sink,
+                                &backend_label,
+                                &model_label,
+                            );
+                        }
                         Some(RuntimeCommand::UserMessage(text)) => {
                             // Interrupt the in-flight teacher and start the new question.
                             if let Some(handle) = turn.take() { handle.abort(); }
@@ -575,6 +729,18 @@ async fn run_loop(
                     hub.clear();
                     sink.emit(AgentEvent::Cancelled);
                     sink.emit(AgentEvent::Status(AgentStatus::Idle));
+                }
+                RuntimeCommand::ResetSession => {
+                    hub.clear();
+                    handle_reset_session(&shared, &sink, &backend_label, &model_label);
+                }
+                RuntimeCommand::ResetProgress => {
+                    hub.clear();
+                    handle_reset_progress(&shared, &sink, &backend_label, &model_label);
+                }
+                RuntimeCommand::ResumeLesson { lesson_id } => {
+                    hub.clear();
+                    handle_resume_lesson(&lesson_id, &shared, &sink, &backend_label, &model_label);
                 }
                 RuntimeCommand::Student(event) => {
                     record_student_event(&shared, &event);
@@ -640,7 +806,7 @@ fn start_turn(
         sink.emit(AgentEvent::TurnStarted);
         sink.emit(AgentEvent::Status(AgentStatus::Error));
         let message = format!(
-            "The AI teacher isn't connected yet. {backend_label} Lessons still work with local fixtures; configure OPENCODE_API_KEY and restart to chat with the teacher."
+            "The AI teacher isn't connected yet. {backend_label} Lessons still work with local fixtures; open Settings in the chat header to add your key or choose a model."
         );
         sink.emit(AgentEvent::TextDelta(message.clone()));
         {
@@ -1937,6 +2103,7 @@ mod tests {
         ];
         let config = RuntimeConfig {
             profile_store: ProfileStore::at(&path),
+            archive_store: ArchiveStore::in_memory(),
             load_profile: false,
             persist: true,
             max_turns: 8,
@@ -1955,6 +2122,7 @@ mod tests {
 
         let restore_config = RuntimeConfig {
             profile_store: ProfileStore::at(&path),
+            archive_store: ArchiveStore::in_memory(),
             load_profile: true,
             persist: false,
             max_turns: 8,
@@ -1980,6 +2148,76 @@ mod tests {
             .any(|e| e.text == "Saved lesson."));
         handle.shutdown();
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn reset_archives_current_lesson_and_resume_restores_it() {
+        let lesson = lesson_components();
+        let script = vec![
+            tool_turn(vec![
+                (
+                    "create_surface",
+                    json!({"surfaceId": "archived", "catalogId": "theorybox"}),
+                ),
+                (
+                    "update_components",
+                    json!({"surfaceId": "archived", "components": lesson}),
+                ),
+            ]),
+            text_turn("A saved explanation."),
+        ];
+        let handle = spawn_mock(script, RuntimeConfig::ephemeral());
+        recv_until(&handle, Duration::from_secs(2), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
+        handle.send_message("Teach me");
+        recv_until(&handle, Duration::from_secs(5), |e| {
+            matches!(e, AgentEvent::TurnCompleted)
+        });
+
+        handle.send(RuntimeCommand::ResetSession);
+        let events = recv_until(&handle, Duration::from_secs(3), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
+        let snapshot = events
+            .into_iter()
+            .rev()
+            .find_map(|e| match e {
+                AgentEvent::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        assert!(snapshot.surfaces.is_empty());
+        assert!(snapshot.transcript.is_empty());
+        assert_eq!(snapshot.lessons.len(), 1);
+        assert_eq!(
+            snapshot.lessons[0].title,
+            "Major seventh vs dominant seventh"
+        );
+        let lesson_id = snapshot.lessons[0].id.clone();
+
+        handle.send(RuntimeCommand::ResumeLesson {
+            lesson_id: lesson_id.clone(),
+        });
+        let events = recv_until(&handle, Duration::from_secs(3), |e| {
+            matches!(e, AgentEvent::Snapshot(_))
+        });
+        let snapshot = events
+            .into_iter()
+            .rev()
+            .find_map(|e| match e {
+                AgentEvent::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(snapshot.surfaces.len(), 1);
+        assert_eq!(snapshot.surfaces[0].id, "archived");
+        assert!(snapshot
+            .transcript
+            .iter()
+            .any(|entry| entry.text == "A saved explanation."));
+        assert!(snapshot.lessons.is_empty());
+        handle.shutdown();
     }
 
     #[test]

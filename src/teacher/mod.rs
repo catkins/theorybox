@@ -3,9 +3,11 @@
 pub mod credentials;
 pub mod exercise;
 pub mod fixtures;
+pub mod history;
 pub mod music;
 pub mod progress;
 pub mod protocol;
 pub mod runtime;
+pub mod settings;
 #[allow(dead_code)]
 pub mod ui;
