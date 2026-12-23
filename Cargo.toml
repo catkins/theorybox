@@ -12,9 +12,18 @@ rand = "0.10"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 cpal = "0.18.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+schemars = { version = "1.2", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+rig-core = { version = "0.48.0-rc.3", features = ["reqwest", "rustls"] }
+rig-agent = { version = "0.48.0-rc.3" }
+
+[dev-dependencies]
+rig-core = { version = "0.48.0-rc.3", features = ["reqwest", "rustls", "test-utils"] }
 
 [features]
-sim = ["gpui-kit/test-support"]
+sim = ["gpui-kit/test-support", "rig-core/test-utils"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

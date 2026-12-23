@@ -15,6 +15,7 @@ mod player;
 mod roman;
 mod scales;
 mod staff;
+mod teacher;
 mod theme;
 mod theory;
 mod tonnetz;
