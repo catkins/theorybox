@@ -260,4 +260,47 @@ mod tests {
         let spec = maj7_dom7_exercise_spec();
         spec.validate().unwrap();
     }
+
+    #[test]
+    fn fixture_exercises_every_catalogue_component() {
+        let surface = maj7_dom7_surface().unwrap();
+        let value = serde_json::to_value(&surface).unwrap();
+        let kinds: std::collections::HashSet<String> = value["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|component| component["component"].as_str().map(str::to_string))
+            .collect();
+        let expected = [
+            "Column",
+            "Row",
+            "Card",
+            "Divider",
+            "Heading",
+            "Text",
+            "Callout",
+            "Button",
+            "Choice",
+            "TextInput",
+            "Progress",
+            "Feedback",
+            "Piano",
+            "Staff",
+            "ChordDiagram",
+            "ScaleDiagram",
+            "Progression",
+            "Timeline",
+            "CircleOfFifths",
+            "Tonnetz",
+            "Playback",
+            "IntervalExercise",
+            "ChordExercise",
+            "ScaleExercise",
+            "ProgressionExercise",
+            "EarTrainingExercise",
+        ];
+        for kind in expected {
+            assert!(kinds.contains(kind), "fixture lesson is missing {kind}");
+        }
+    }
 }

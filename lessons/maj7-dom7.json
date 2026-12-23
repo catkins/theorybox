@@ -2,7 +2,10 @@
   "surfaceId": "sample-maj7-dom7",
   "dataModel": {
     "lesson": {
-      "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural."
+      "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural.",
+      "progress": 0.35,
+      "answer": "Major 7th (B natural)",
+      "response": "The B natural makes Cmaj7 sound settled; Bb in C7 wants to fall to A."
     }
   },
   "messages": [
@@ -20,7 +23,10 @@
         "path": "/",
         "value": {
           "lesson": {
-            "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural."
+            "feedback": "Play Cmaj7 on your keyboard or the on-screen piano. Listen for the B natural.",
+            "progress": 0.35,
+            "answer": "Major 7th (B natural)",
+            "response": "The B natural makes Cmaj7 sound settled; Bb in C7 wants to fall to A."
           }
         }
       }
@@ -37,12 +43,21 @@
               "title",
               "intro",
               "comparison",
+              "divider-1",
               "progression",
               "melody",
               "keyboard",
               "demo",
               "timeline",
+              "divider-2",
+              "staff-lab",
+              "theory-row",
+              "reflection",
+              "result-feedback",
               "feedback",
+              "divider-3",
+              "practice-row-1",
+              "practice-row-2",
               "exercise",
               "actions"
             ],
@@ -83,6 +98,36 @@
             "title": "Dominant seventh (C7)"
           },
           {
+            "id": "divider-1",
+            "component": "Divider"
+          },
+          {
+            "id": "progression",
+            "component": "Progression",
+            "key": "Bb",
+            "mode": "major",
+            "progression": "ii – V – I",
+            "title": "ii–V–I in B♭ major"
+          },
+          {
+            "id": "melody",
+            "component": "Staff",
+            "title": "Melody in B♭ major",
+            "key": "Bb",
+            "mode": "major",
+            "timeSignature": "4/4",
+            "notes": [
+              "Bb3",
+              "D4",
+              "F4",
+              "A4",
+              "G4",
+              "F4",
+              "Eb4",
+              "D4"
+            ]
+          },
+          {
             "id": "keyboard",
             "component": "Piano",
             "highlightedNotes": [
@@ -115,32 +160,6 @@
             "stepMs": 900
           },
           {
-            "id": "progression",
-            "component": "Progression",
-            "key": "Bb",
-            "mode": "major",
-            "progression": "ii – V – I",
-            "title": "ii–V–I in B♭ major"
-          },
-          {
-            "id": "melody",
-            "component": "Staff",
-            "title": "Melody in B♭ major",
-            "key": "Bb",
-            "mode": "major",
-            "timeSignature": "4/4",
-            "notes": [
-              "Bb3",
-              "D4",
-              "F4",
-              "A4",
-              "G4",
-              "F4",
-              "Eb4",
-              "D4"
-            ]
-          },
-          {
             "id": "timeline",
             "component": "Timeline",
             "title": "The story of the seventh",
@@ -163,6 +182,148 @@
             ]
           },
           {
+            "id": "divider-2",
+            "component": "Divider"
+          },
+          {
+            "id": "staff-lab",
+            "component": "Card",
+            "title": "Notation lab — melodies, chords and scales",
+            "children": [
+              "chord-staff",
+              "scale-staff",
+              "scale-diagram"
+            ]
+          },
+          {
+            "id": "chord-staff",
+            "component": "Staff",
+            "title": "ii–V–I in B♭ major on the stave",
+            "key": "Bb",
+            "mode": "major",
+            "timeSignature": "4/4",
+            "chords": [
+              {
+                "root": "C",
+                "quality": "m7",
+                "label": "ii"
+              },
+              {
+                "root": "F",
+                "quality": "7",
+                "label": "V"
+              },
+              {
+                "root": "Bb",
+                "quality": "maj7",
+                "label": "I"
+              }
+            ]
+          },
+          {
+            "id": "scale-staff",
+            "component": "Staff",
+            "title": "B♭ major scale on the stave",
+            "timeSignature": "4/4",
+            "scale": {
+              "root": "Bb",
+              "scale": "Major"
+            }
+          },
+          {
+            "id": "scale-diagram",
+            "component": "ScaleDiagram",
+            "root": "Bb",
+            "scale": "Major",
+            "title": "B♭ major scale — construction"
+          },
+          {
+            "id": "theory-row",
+            "component": "Row",
+            "children": [
+              "circle",
+              "tonnetz"
+            ],
+            "gap": 3
+          },
+          {
+            "id": "circle",
+            "component": "CircleOfFifths",
+            "selected": "Bb",
+            "mode": "major",
+            "style": "compact"
+          },
+          {
+            "id": "tonnetz",
+            "component": "Tonnetz",
+            "root": "C",
+            "quality": "major"
+          },
+          {
+            "id": "reflection",
+            "component": "Card",
+            "title": "Reflect & check your understanding",
+            "children": [
+              "ref-choice",
+              "ref-input",
+              "progress",
+              "ask-button"
+            ]
+          },
+          {
+            "id": "ref-choice",
+            "component": "Choice",
+            "label": "Which seventh does Cmaj7 use?",
+            "options": [
+              "Major 7th (B natural)",
+              "Dominant 7th (Bb)"
+            ],
+            "selected": {
+              "path": "/lesson/answer"
+            },
+            "bind": "/lesson/answer"
+          },
+          {
+            "id": "ref-input",
+            "component": "TextInput",
+            "label": "Explain it in your own words",
+            "placeholder": "Why does C7 want to resolve to F?",
+            "value": {
+              "path": "/lesson/response"
+            },
+            "bind": "/lesson/response",
+            "action": {
+              "name": "submit"
+            }
+          },
+          {
+            "id": "progress",
+            "component": "Progress",
+            "label": "Lesson progress",
+            "value": {
+              "path": "/lesson/progress"
+            }
+          },
+          {
+            "id": "ask-button",
+            "component": "Button",
+            "label": "Ask about my answer",
+            "action": {
+              "name": "ask",
+              "context": {
+                "question": "review my explanation of Cmaj7 vs C7"
+              }
+            },
+            "primary": true
+          },
+          {
+            "id": "result-feedback",
+            "component": "Feedback",
+            "title": "Rule of thumb",
+            "message": "**Major 7th** = a resting, cinematic colour (B natural). **Dominant 7th** = a restless colour that wants to resolve (Bb → A).",
+            "tone": "success"
+          },
+          {
             "id": "feedback",
             "component": "Callout",
             "tone": "info",
@@ -172,6 +333,10 @@
             }
           },
           {
+            "id": "divider-3",
+            "component": "Divider"
+          },
+          {
             "id": "exercise",
             "component": "ChordExercise",
             "root": "C",
@@ -179,6 +344,63 @@
             "showHints": false,
             "exerciseId": "play-maj7",
             "prompt": "Play Cmaj7 — C, E, G, B."
+          },
+          {
+            "id": "practice-row-1",
+            "component": "Row",
+            "children": [
+              "interval-exercise",
+              "scale-exercise"
+            ],
+            "gap": 3
+          },
+          {
+            "id": "interval-exercise",
+            "component": "IntervalExercise",
+            "root": "C",
+            "interval": "Major 3rd",
+            "direction": "above",
+            "showHints": false,
+            "exerciseId": "play-maj3",
+            "prompt": "Play a major 3rd above C."
+          },
+          {
+            "id": "scale-exercise",
+            "component": "ScaleExercise",
+            "root": "Bb",
+            "scale": "Major",
+            "showHints": false,
+            "exerciseId": "play-scale-bb",
+            "prompt": "Play the Bb major scale from root to octave."
+          },
+          {
+            "id": "practice-row-2",
+            "component": "Row",
+            "children": [
+              "progression-exercise",
+              "ear-exercise"
+            ],
+            "gap": 3
+          },
+          {
+            "id": "progression-exercise",
+            "component": "ProgressionExercise",
+            "key": "Bb",
+            "mode": "major",
+            "progression": "ii – V – I",
+            "showHints": false,
+            "exerciseId": "play-progression-bb",
+            "prompt": "Play the Bb major ii–V–I progression."
+          },
+          {
+            "id": "ear-exercise",
+            "component": "EarTrainingExercise",
+            "kind": "interval",
+            "root": "C",
+            "target": "Major 3rd",
+            "showHints": false,
+            "exerciseId": "ear-maj3",
+            "prompt": "Listen and identify the interval."
           },
           {
             "id": "actions",

@@ -1803,7 +1803,7 @@ impl TeacherWorkspace {
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(theme::TEXT))
-                                            .child(lesson.title.clone()),
+                                            .child(theory::pretty_accidentals(&lesson.title)),
                                     )
                                     .child(
                                         div()
@@ -2294,7 +2294,7 @@ impl TeacherWorkspace {
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme::TEXT))
-                                .child(lesson.title.clone()),
+                                .child(theory::pretty_accidentals(&lesson.title)),
                         )
                         .child(
                             div()
@@ -4493,7 +4493,10 @@ impl TeacherWorkspace {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(theme::WARNING))
-                            .child(format!("Last mistake: {}", parts.join(" · ")))
+                            .child(theory::pretty_accidentals(&format!(
+                                "Last mistake: {}",
+                                parts.join(" · ")
+                            )))
                             .into_any_element(),
                     );
                 }
@@ -5149,7 +5152,7 @@ fn render_quick_feedback(feedback: &QuickFeedback) -> AnyElement {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT))
-                        .child(feedback.title.clone()),
+                        .child(theory::pretty_accidentals(&feedback.title)),
                 )
                 .child(markdown_view(
                     format!("teacher-quick-feedback-md-{}", feedback.exercise_id),

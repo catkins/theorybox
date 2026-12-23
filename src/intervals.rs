@@ -11,7 +11,7 @@ use crate::midi::MidiEvent;
 use crate::piano::PianoState;
 use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
-use crate::theory::Key;
+use crate::theory::{pretty_accidentals, Key};
 
 pub const INTERVALS: &[(&str, u8)] = &[
     ("Minor 2nd", 1),
@@ -330,7 +330,7 @@ impl IntervalTrainer {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child(format!("{direction} {root_name}")),
+                            .child(pretty_accidentals(&format!("{direction} {root_name}"))),
                     ),
             )
             .child(

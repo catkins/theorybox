@@ -14,7 +14,7 @@ use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
-use crate::theory::{self, Chord, Key, Mode};
+use crate::theory::{self, pretty_accidentals, Chord, Key, Mode};
 
 fn progressions_for(key: &Key) -> &'static [theory::Progression] {
     theory::progressions_for(key.mode)
@@ -686,13 +686,13 @@ impl ChordTrainer {
                             } else {
                                 theme::TEXT
                             }))
-                            .child(self.feedback.clone()),
+                            .child(pretty_accidentals(&self.feedback)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(hint),
+                            .child(pretty_accidentals(&hint)),
                     ),
             );
 

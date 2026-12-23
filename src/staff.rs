@@ -897,6 +897,7 @@ pub fn render_scale_staff_keyed(notes: &[StaffScaleNote], fifths: i8) -> impl In
 }
 
 /// Render an ascending scale (seven notes + octave root) on a treble staff.
+#[allow(dead_code)]
 pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
     render_scale_staff_keyed(notes, 0)
 }

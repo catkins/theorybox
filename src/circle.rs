@@ -3,7 +3,7 @@
 use gpui_kit::{div, prelude::*, px, rgb, AnyElement, Context, FontWeight};
 
 use crate::theme;
-use crate::theory::{CIRCLE_OF_FIFTHS, FLAT_NAMES, SHARP_NAMES};
+use crate::theory::{pretty_accidentals, CIRCLE_OF_FIFTHS, FLAT_NAMES, SHARP_NAMES};
 
 /// Sizing/typography for a circle widget instance.
 #[derive(Clone, Copy)]
@@ -104,7 +104,7 @@ where
                 .text_size(px(style.natural_px))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(text_color))
-                .child(SHARP_NAMES[pc as usize])
+                .child(pretty_accidentals(SHARP_NAMES[pc as usize]))
                 .into_any()
         } else {
             div()
@@ -116,8 +116,8 @@ where
                 .line_height(px(style.accidental_line))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(text_color))
-                .child(SHARP_NAMES[pc as usize])
-                .child(FLAT_NAMES[pc as usize])
+                .child(pretty_accidentals(SHARP_NAMES[pc as usize]))
+                .child(pretty_accidentals(FLAT_NAMES[pc as usize]))
                 .into_any()
         };
         nodes.push(
@@ -188,14 +188,14 @@ where
                         .text_size(px(style.center_px))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT))
-                        .child(center_label.to_string()),
+                        .child(pretty_accidentals(center_label)),
                 )
                 .child(
                     div()
                         .text_size(px(style.sublabel_px))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme::TEXT_MUTED))
-                        .child(center_sublabel.to_string()),
+                        .child(pretty_accidentals(center_sublabel)),
                 ),
         )
         .children(nodes)

@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 
 use gpui_kit::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
+use crate::audio;
 use crate::circle;
 use crate::exercise::{action_button, pill, shortcut_badge};
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffScaleNote};
 use crate::theme;
-use crate::theory::{self, Scale, SCALES};
+use crate::theory::{self, pretty_accidentals, Scale, SCALES};
 
 /// Seven scale degrees plus the octave root.
 const STEP_COUNT: usize = 8;
@@ -116,6 +117,27 @@ impl ScalesTraining {
                 self.scale().name
             ),
         }
+    }
+
+    fn scale_midi_notes(&self) -> Vec<u8> {
+        let intervals = self.scale().intervals;
+        let root_midi = 60 + self.root;
+        (0..STEP_COUNT)
+            .map(|i| {
+                let semitones = if i < 7 { intervals[i] } else { 12 };
+                root_midi + semitones
+            })
+            .collect()
+    }
+
+    /// Play the current scale from root to octave on the synth.
+    pub fn play_scale(&self) {
+        let blocks: Vec<Vec<u8>> = self
+            .scale_midi_notes()
+            .into_iter()
+            .map(|note| vec![note])
+            .collect();
+        audio::play(&blocks, 0.42);
     }
 
     fn reset_state(&mut self) {
@@ -351,78 +373,96 @@ impl ScalesTraining {
         let entity = cx.entity();
 
         // ---- Header ----
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
-                            .child("Scales & Modes"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(match drill {
-                                ScaleDrill::FullScale => {
-                                    "Play each scale degree in order, from root to octave."
-                                }
-                                ScaleDrill::Degree => {
-                                    "Find a named scale degree — count up from the root."
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_full()
-                    .bg(rgb(theme::SURFACE_RAISED))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .child(
-                        div()
-                            .w(px(8.0))
-                            .h(px(8.0))
-                            .rounded_full()
-                            .bg(rgb(if solved {
-                                theme::SUCCESS
-                            } else {
-                                theme::ACCENT
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT))
-                            .child(match drill {
-                                ScaleDrill::FullScale => format!("{step} / {STEP_COUNT} notes"),
-                                ScaleDrill::Degree => {
-                                    if solved {
-                                        format!("Degree {} ✓", target_degree + 1)
-                                    } else {
-                                        format!("Find degree {} / 7", target_degree + 1)
+        let header =
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_3xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT))
+                                .child("Scales & Modes"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(match drill {
+                                    ScaleDrill::FullScale => {
+                                        "Play each scale degree in order, from root to octave."
                                     }
-                                }
-                            }),
-                    ),
-            );
+                                    ScaleDrill::Degree => {
+                                        "Find a named scale degree — count up from the root."
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child({
+                            let play_entity = entity.clone();
+                            action_button(
+                                "play-scale",
+                                "♪ Play scale",
+                                "R",
+                                true,
+                                move |_, _, cx| {
+                                    play_entity.update(cx, |scales, _| scales.play_scale());
+                                },
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded_full()
+                                .bg(rgb(theme::SURFACE_RAISED))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
+                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(
+                                    if solved {
+                                        theme::SUCCESS
+                                    } else {
+                                        theme::ACCENT
+                                    },
+                                )))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(match drill {
+                                            ScaleDrill::FullScale => {
+                                                format!("{step} / {STEP_COUNT} notes")
+                                            }
+                                            ScaleDrill::Degree => {
+                                                if solved {
+                                                    format!("Degree {} ✓", target_degree + 1)
+                                                } else {
+                                                    format!("Find degree {} / 7", target_degree + 1)
+                                                }
+                                            }
+                                        }),
+                                ),
+                        ),
+                );
 
         // ---- Root card: circle of fifths ----
         let new_root_entity = entity.clone();
@@ -596,19 +636,19 @@ impl ScalesTraining {
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme::TEXT_SECONDARY))
-                        .child(note)
+                        .child(pretty_accidentals(&note))
                 }),
             ))
             .child(
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child(format!(
+                    .child(pretty_accidentals(&format!(
                         "Pattern: {} · Play from {} to {}.",
                         self.scale().pattern(),
                         root_name,
                         root_name
-                    )),
+                    ))),
             );
 
         // ---- Scale on the stave ----
@@ -702,13 +742,13 @@ impl ScalesTraining {
                             } else {
                                 theme::TEXT
                             }))
-                            .child(self.feedback.clone()),
+                            .child(pretty_accidentals(&self.feedback)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(hint),
+                            .child(pretty_accidentals(&hint)),
                     ),
             );
 
@@ -782,7 +822,10 @@ impl ScalesTraining {
                     .child(root_card)
                     .child(scale_card),
             )
-            .child(staff::render_scale_staff(&staff_notes))
+            .child(staff::render_scale_staff_keyed(
+                &staff_notes,
+                theory::scale_signature_fifths(self.root, self.scale()),
+            ))
             .child(feedback_panel)
             .child(div().flex_1())
             .child(piano_card)
@@ -943,5 +986,19 @@ mod tests {
                 assert_eq!(scales.step(), STEP_COUNT);
             }
         }
+    }
+
+    #[test]
+    fn play_scale_sends_root_to_octave_notes() {
+        let scales = ScalesTraining::with(10, 0); // Bb major
+        assert_eq!(
+            scales.scale_midi_notes(),
+            vec![70, 72, 74, 75, 77, 79, 81, 82]
+        );
+        let d_dorian = ScalesTraining::with(2, 2);
+        assert_eq!(
+            d_dorian.scale_midi_notes(),
+            vec![62, 64, 65, 67, 69, 71, 72, 74]
+        );
     }
 }

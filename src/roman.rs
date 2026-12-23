@@ -11,7 +11,7 @@ use crate::midi::MidiEvent;
 use crate::piano::PianoState;
 use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
-use crate::theory::{self, Chord, Key, Mode};
+use crate::theory::{self, pretty_accidentals, Chord, Key, Mode};
 
 pub struct RomanTrainer {
     key: Key,
@@ -258,7 +258,7 @@ impl RomanTrainer {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child(format!("in {}", self.key.label())),
+                            .child(pretty_accidentals(&format!("in {}", self.key.label()))),
                     ),
             )
             .child(

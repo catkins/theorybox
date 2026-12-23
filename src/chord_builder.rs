@@ -11,7 +11,7 @@ use crate::midi::MidiEvent;
 use crate::piano::PianoState;
 use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
-use crate::theory::{self, Chord, Key};
+use crate::theory::{self, pretty_accidentals, Chord, Key};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Quality {
@@ -475,18 +475,18 @@ impl ChordBuilder {
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme::TEXT))
-                            .child(target_label.clone()),
+                            .child(pretty_accidentals(&target_label)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child(format!(
+                            .child(pretty_accidentals(&format!(
                                 "{} · {} in the bass",
                                 inversion_text,
                                 self.bass_name()
-                            )),
+                            ))),
                     ),
             )
             .child(

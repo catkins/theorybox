@@ -7,13 +7,15 @@ use gpui_kit::{
 use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::theme;
+use crate::theory::pretty_accidentals;
 
 pub fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
+    let text: SharedString = text.into();
     div()
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme::TEXT_MUTED))
-        .child(text.into())
+        .child(pretty_accidentals(text.as_ref()))
 }
 
 pub fn page_header(
@@ -75,7 +77,7 @@ pub fn page_header(
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme::TEXT))
-                        .child(badge),
+                        .child(pretty_accidentals(&badge)),
                 ),
         )
 }
@@ -138,13 +140,13 @@ pub fn feedback_panel(feedback: &str, hint: &str, success: bool) -> impl IntoEle
                         } else {
                             theme::TEXT
                         }))
-                        .child(feedback.to_string()),
+                        .child(pretty_accidentals(feedback)),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(rgb(theme::TEXT_SECONDARY))
-                        .child(hint.to_string()),
+                        .child(pretty_accidentals(hint)),
                 ),
         )
 }
@@ -191,6 +193,7 @@ pub fn pill<F>(
 where
     F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .px_2()
@@ -222,7 +225,7 @@ where
             theme::TEXT_SECONDARY
         }))
         .on_click(on_click)
-        .child(label.into())
+        .child(pretty_accidentals(label.as_ref()))
 }
 
 /// Small keyboard hint shown inside action buttons.
@@ -258,6 +261,7 @@ pub fn action_button<F>(
 where
     F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .flex()
@@ -295,6 +299,6 @@ where
             theme::TEXT_SECONDARY
         }))
         .on_click(on_click)
-        .child(label.into())
+        .child(pretty_accidentals(label.as_ref()))
         .child(shortcut_badge(shortcut, primary))
 }

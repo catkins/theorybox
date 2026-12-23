@@ -692,6 +692,12 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "switching to Scales & Modes shows D Dorian from root to octave",
     )?;
     sim.screenshot("13-scales-start")?;
+    let scale_plays_before = crate::audio::test_play_requests();
+    sim.cx.simulate_keystrokes(sim.window, "r");
+    sim.check(
+        crate::audio::test_play_requests() == scale_plays_before + 1,
+        "pressing 'r' in Scales & Modes plays the current scale through the synth",
+    )?;
 
     // Wrong note first: E is rejected with helpful feedback.
     sim.send_scales_midi(MidiEvent::NoteOn {
@@ -1032,6 +1038,16 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.screenshot("24b-teacher-rich-components")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(930.0, cx));
     sim.screenshot("24c-teacher-melody-timeline")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(1450.0, cx));
+    sim.screenshot("24d-teacher-staff-lab")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(1900.0, cx));
+    sim.screenshot("24e-teacher-scale-theory")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(2500.0, cx));
+    sim.screenshot("24f-teacher-reflection")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(2900.0, cx));
+    sim.screenshot("24g-teacher-practice-row1")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(3320.0, cx));
+    sim.screenshot("24h-teacher-practice-row2")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
 
     // Local MIDI feedback: a wrong chord is captured without inference.
@@ -1081,7 +1097,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
             t.surfaces()
                 .active()
                 .map(|s| {
-                    s.components.len() == 16
+                    s.components.len() == 38
                         && s.component("keyboard").is_some()
                         && s.component("comparison").is_some()
                         && s.component("demo").is_some()

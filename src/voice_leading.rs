@@ -12,7 +12,7 @@ use crate::midi::MidiEvent;
 use crate::piano::PianoState;
 use crate::staff::{self, NoteState, StaffChord};
 use crate::theme;
-use crate::theory::{self, Chord, Key};
+use crate::theory::{self, pretty_accidentals, Chord, Key};
 
 pub const MAX_VOICE_MOVE: u8 = 2;
 
@@ -392,7 +392,7 @@ impl VoiceLeading {
                                     .text_xl()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT))
-                                    .child(self.key.label()),
+                                    .child(pretty_accidentals(&self.key.label())),
                             ),
                     )
                     .child(div().flex().flex_row().flex_wrap().gap_1().children(

@@ -110,7 +110,7 @@ Music theory: `Piano`, `Staff` (melody notes, chord bars, or a complete scale), 
 - `Staff` accepts `key` + `mode` (`major` default / `minor`) for melodies and chord staves and an optional `timeSignature` (`"4/4"`, `"3/4"`). It renders the key signature on the stave and suppresses diatonic accidentals implied by the signature; scales derive their key signature automatically from the scale/root. Missing keys on melodies/chords use a deterministic key-signature fallback. Every staff has a Play button.
 - `ChordDiagram` and `ScaleDiagram` are playable cards: Play chord/scale buttons plus equally-sized clickable tone tiles for hearing individual notes. `Progression` renders built-in Roman-numeral progressions in a key as clickable chord tiles with a full-progression Play button and key-signature summary. `Timeline` renders labelled narrative events for history, form and step-by-step stories.
 - Note/key spellings use conventional ASCII in music fields (`"Bb"`, `"F#"`); the renderer displays proper `♭`/`♯` glyphs throughout Markdown text, exercise cards, diagrams, staff labels, key labels and chord tone tiles via `theory::pretty_accidentals`.
-- The bundled fixture demonstrates the richer lesson surface: playable chord comparison cards, a `ii–V–I` `Progression` in B♭ major, a B♭ major melody `Staff` with two-flat key signature and `4/4`, and a `Timeline` telling the story of the seventh.
+- The bundled fixture (`lessons/maj7-dom7.json`, 38 components) exercises **every catalogue component** — all general/layout primitives (including `Card`, `Divider`, bound `Choice`/`TextInput`/`Progress`, `Feedback` and `Callout`), playable chord comparison `ChordDiagram`s, `Progression` ii–V–I in B♭ major, key-signed `Staff` melody/chord/scale examples with `4/4`, `ScaleDiagram`, `CircleOfFifths`, `Tonnetz`, `Piano`, `Playback`, a narrative `Timeline`, and all five exercise types. A fixture completeness test fails if any catalogue component is missing.
 
 Component schemas are generated from the Rust types with `schemars`; the `update_components` tool's JSON Schema is the full catalogue schema. `protocol::catalog_prompt()` gives the model a compact human-readable summary.
 
@@ -234,16 +234,21 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
 - `CircleOfFifths` reuses `src/circle.rs` through a clonable-closure overload so each component can own its selection. `Tonnetz` shows the current triad with clickable P/L/R transforms (reusing `Triad`/`Transform` semantics and audio). `Staff`, `Piano`, and diagrams reuse `staff.rs`, `piano.rs`, `theory.rs`, and `music.rs`.
 - `ChordDiagram` and `ScaleDiagram` render balanced, equal-width playable tone tiles and a compact accent Play button; `Progression` renders clickable Roman-numeral chord tiles and a Play progression button. `Staff` renders key-signature glyphs after the treble clef (correct sharp/flat order and positions), natural/chromatic accidentals relative to the key, optional time signature, and a Play button; melody/chord staves show their key context in the header. `Timeline` renders a numbered vertical rail with labelled events and Markdown detail.
 - `theory::pretty_accidentals` converts ASCII note accidentals (`Bb`, `F#`, `Ebb`, `F##`) into typographic `♭`/`♯` glyphs only in note-like tokens, leaving prose and Markdown intact; it is applied to all teacher-rendered text, choices, options, key labels, exercise feedback/prompts and diagram/staff labels.
-- The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button. It includes polished chord cards, a playable progression, a key-signed melody staff and a narrative timeline.
+- The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button. It exercises every catalogue component and is covered by screenshots `24` and `24b`–`24h`. Teacher practice components include all five exercise types; the main `play-maj7` chord exercise remains active first and the others advertise themselves as practice cards.
 
 ## Testing
 
-- `cargo test` (125 tests) — protocol validation/atomicity/bindings/schema including rich Staff/Progression/Timeline props, exercise evaluation and mistakes, profile persistence and progress summaries, model settings precedence/round-trip, lesson archive cap/ordering/round-trip, credential validation/Keychain-backend contract (with an injectable in-memory backend), reset/resume runtime flow, deterministic Rig mock-agent lessons (including tool-driven lesson construction, `await_interaction` resumption, cancellation, invalid-payload recovery, progress restore, theory queries), key-signature spelling/fallback helpers, staff key-signature accidental suppression, decision-model resolution/templates and playable chord voicings.
-- Simulator (`cargo run --features sim -- --sim sim-out`) — existing 23 steps plus:
+- `cargo test` (127 tests) — protocol validation/atomicity/bindings/schema including rich Staff/Progression/Timeline props, exercise evaluation and mistakes, profile persistence and progress summaries, model settings precedence/round-trip, lesson archive cap/ordering/round-trip, credential validation/Keychain-backend contract (with an injectable in-memory backend), reset/resume runtime flow, deterministic Rig mock-agent lessons (including tool-driven lesson construction, `await_interaction` resumption, cancellation, invalid-payload recovery, progress restore, theory queries), key-signature spelling/fallback helpers, staff key-signature accidental suppression, decision-model resolution/templates, playable chord voicings, Scales play-scale note sequences, and fixture coverage of every catalogue component.
+- Simulator (`cargo run --features sim -- --sim sim-out`) — 70 checks: existing 23 steps (including `R` playing the Scales & Modes scale) plus:
   - `24-teacher-fixture.png` — static JSON lesson fixture rendered through native components (polished playable chord cards);
   - `24b-teacher-rich-components.png` — scrolled fixture showing the playable `Progression` and B♭ major melody `Staff` with key signature;
-  - `24c-teacher-melody-timeline.png` — scrolled fixture showing the melody staff, keyboard and narrative `Timeline`;
-  - `25-teacher-local-feedback.png` — wrong chord locally evaluated without inference (and scrolled exercise view);
+  - `24c-teacher-melody-timeline.png` — scrolled fixture showing the melody staff, keyboard, playback and narrative `Timeline`;
+  - `24d-teacher-staff-lab.png` — notation lab with key-signed chord progression and scale staffs and Play buttons;
+  - `24e-teacher-scale-theory.png` — `ScaleDiagram` construction card plus `CircleOfFifths` and `Tonnetz` explorers;
+  - `24f-teacher-reflection.png` — bound `Choice`/`TextInput`/`Progress`, action button, `Feedback` and `Callout` components;
+  - `24g-teacher-practice-row1.png` — interval and scale exercise practice cards;
+  - `24h-teacher-practice-row2.png` — progression and ear-training practice cards plus the active chord exercise;
+  - `25-teacher-local-feedback.png` — wrong chord locally evaluated without inference (and scrolled active exercise view);
   - `26-teacher-agent-lesson.png` — scripted mock Rig agent constructs the comparison lesson through tools;
   - `27-teacher-adaptive.png` — after Cmaj7 is completed, the agent updates the lesson to C7 and waits for the student;
   - `28-teacher-lesson-complete.png` — final adapted explanation after C7 is completed;
@@ -252,7 +257,7 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
   - `30-teacher-settings.png` — full-width in-app settings panel in the conversation dock with Keychain API key, model picker, lesson history and reset controls (previewed without touching real Keychain/settings);
   - `31-teacher-reset-history.png` — after reset: archived lesson appears in Recent lessons;
   - `32-teacher-resumed.png` — archived lesson restored with surfaces/transcript;
-  - `33-teacher-collapsed-sidebar.png` / `34-collapsed-sidebar-scales.png` — global collapsed sidebar icon rail in Teacher and Scales.
+  - `33-teacher-collapsed-sidebar.png` / `34-collapsed-sidebar-scales.png` — global collapsed sidebar icon rail in Teacher and Scales (canvas chevron expand/collapse controls).
 - Neither unit tests nor the simulator require an API key or live inference. The scripted mock model runs the real Rig agent loop and real tool registry.
 
 Current intentionally scoped limits: the custom protocol subset above (no function-call expressions or list templates), simplified `Tonnetz` lesson card rather than embedding the full 820×445 explorer, and `Staff` supporting single-voice melodies, chord bars and scales with key/time signatures rather than rhythmic durations, ties, dynamics or arbitrary multi-voice notation.

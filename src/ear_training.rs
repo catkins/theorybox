@@ -619,7 +619,7 @@ impl EarTraining {
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme::TEXT))
-                            .child(self.q.prompt.clone()),
+                            .child(theory::pretty_accidentals(&self.q.prompt)),
                     )
                     .child(actions),
             );
@@ -693,7 +693,7 @@ impl EarTraining {
                                             .text_color(rgb(theme::TEXT_MUTED))
                                             .child(format!("{}", i + 1)),
                                     )
-                                    .child(label.clone()),
+                                    .child(theory::pretty_accidentals(label)),
                             )
                     }),
                 ));

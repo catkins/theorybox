@@ -18,6 +18,7 @@ use crate::roman::RomanTrainer;
 use crate::scales::ScalesTraining;
 use crate::teacher::ui::TeacherWorkspace;
 use crate::theme;
+use crate::theory::pretty_accidentals;
 use crate::tonnetz::{TonnetzTrainer, Transform};
 use crate::voice_leading::VoiceLeading;
 
@@ -42,6 +43,63 @@ const KEYBOARD_NOTES: &[(&str, u8)] = &[
     ("p", 75), // Eb5
     (";", 76), // E5
 ];
+
+fn chevron_icon(points_left: bool) -> AnyElement {
+    canvas(
+        |_bounds, _, _| (),
+        move |bounds, _, window, _| {
+            let center_x = bounds.origin.x + bounds.size.width * 0.5;
+            let center_y = bounds.origin.y + bounds.size.height * 0.5;
+            let half_h = px(4.0);
+            let half_w = px(2.4);
+            let mut path = PathBuilder::stroke(px(1.8));
+            if points_left {
+                path.move_to(point(center_x + half_w, center_y - half_h));
+                path.line_to(point(center_x - half_w, center_y));
+                path.line_to(point(center_x + half_w, center_y + half_h));
+            } else {
+                path.move_to(point(center_x - half_w, center_y - half_h));
+                path.line_to(point(center_x + half_w, center_y));
+                path.line_to(point(center_x - half_w, center_y + half_h));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(theme::TEXT_SECONDARY));
+            }
+        },
+    )
+    .w(px(14.0))
+    .h(px(14.0))
+    .into_any_element()
+}
+
+fn sidebar_toggle_button<F>(
+    id: &'static str,
+    debug_id: &'static str,
+    points_left: bool,
+    on_click: F,
+) -> impl IntoElement
+where
+    F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+{
+    div()
+        .id(id)
+        .debug_selector(move || debug_id.into())
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(rgb(theme::SURFACE_RAISED))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+        .active(|s| s.opacity(0.85))
+        .on_click(on_click)
+        .child(chevron_icon(points_left))
+}
 
 /// App modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,6 +614,9 @@ impl TheoryBox {
                 Mode::EarTraining => {
                     self.ear_training.update(cx, |v, cx| v.hear_again(cx));
                 }
+                Mode::Scales => {
+                    self.scales.update(cx, |v, _| v.play_scale());
+                }
                 Mode::Tonnetz => {
                     self.tonnetz
                         .update(cx, |v, cx| v.apply_transform(Transform::R, cx));
@@ -781,7 +842,7 @@ impl TheoryBox {
                                     .text_size(px(9.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(status_color))
-                                    .child(status_label),
+                                    .child(pretty_accidentals(&status_label)),
                             ),
                     ),
             )
@@ -1113,32 +1174,16 @@ impl TheoryBox {
                             .items_center()
                             .justify_between()
                             .child(section_label("MODE"))
-                            .child(
-                                div()
-                                    .id("sidebar-collapse")
-                                    .debug_selector(|| "sidebar-collapse".into())
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .bg(rgb(theme::SURFACE_RAISED))
-                                    .border_1()
-                                    .border_color(rgb(theme::BORDER))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                                    .active(|s| s.opacity(0.85))
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
-                                    .on_click(move |_, _, cx| {
-                                        collapse_entity.update(cx, |this, cx| {
-                                            this.toggle_sidebar(cx);
-                                        });
-                                    })
-                                    .child("‹"),
-                            )
+                            .child(sidebar_toggle_button(
+                                "sidebar-collapse",
+                                "sidebar-collapse",
+                                true,
+                                move |_, _, cx| {
+                                    collapse_entity.update(cx, |this, cx| {
+                                        this.toggle_sidebar(cx);
+                                    });
+                                },
+                            ))
                     })
                     .children({
                         MODES.into_iter().enumerate().map(move |(i, (mode, icon, title))| {
@@ -1491,32 +1536,16 @@ impl TheoryBox {
                         }
                     }),
             )
-            .child(
-                div()
-                    .id("sidebar-expand")
-                    .debug_selector(|| "sidebar-expand".into())
-                    .w(px(36.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_lg()
-                    .bg(rgb(theme::SURFACE_RAISED))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                    .active(|s| s.opacity(0.85))
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::TEXT_SECONDARY))
-                    .on_click(move |_, _, cx| {
-                        expand_entity.update(cx, |this, cx| {
-                            this.toggle_sidebar(cx);
-                        });
-                    })
-                    .child("›"),
-            )
+            .child(sidebar_toggle_button(
+                "sidebar-expand",
+                "sidebar-expand",
+                false,
+                move |_, _, cx| {
+                    expand_entity.update(cx, |this, cx| {
+                        this.toggle_sidebar(cx);
+                    });
+                },
+            ))
             .child(div().w(px(32.0)).h(px(1.0)).bg(rgb(theme::BORDER)))
             .children(mode_buttons)
             .child(div().flex_1())

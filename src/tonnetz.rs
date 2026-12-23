@@ -17,7 +17,7 @@ use crate::chord_builder::voiced_midi;
 use crate::exercise::{action_button, page_header, section_label};
 use crate::midi::MidiEvent;
 use crate::theme;
-use crate::theory::{self, Key};
+use crate::theory::{self, pretty_accidentals, Key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriadQuality {
@@ -283,7 +283,7 @@ struct LatticeTriangle {
 }
 
 fn pc_name(pc: u8) -> String {
-    Key::major(pc).name()
+    pretty_accidentals(&Key::major(pc).name())
 }
 
 /// Repeated triangular tiling clipped to the 820×445 chart, so the lattice
@@ -647,7 +647,7 @@ impl TonnetzTrainer {
                             .text_size(px(11.0))
                             .font_weight(weight)
                             .text_color(rgb(text))
-                            .child(triad.name())
+                            .child(pretty_accidentals(&triad.name()))
                     }),
             )
             // P / L / R badges on every visible copy's three edges.
@@ -702,7 +702,7 @@ impl TonnetzTrainer {
     pub fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let current = self.current;
-        let notes = current.note_names().join(" · ");
+        let notes = pretty_accidentals(&current.note_names().join(" · "));
         let moves_label = if self.moves == 1 {
             "1 move".to_string()
         } else {
@@ -759,7 +759,7 @@ impl TonnetzTrainer {
                                         .text_2xl()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(name_color))
-                                        .child(current.name()),
+                                        .child(pretty_accidentals(&current.name())),
                                 )
                                 .child(
                                     div()
@@ -856,7 +856,7 @@ impl TonnetzTrainer {
                                             .text_size(px(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(theme::TEXT))
-                                            .child(target.name()),
+                                            .child(pretty_accidentals(&target.name())),
                                     )
                             },
                         )),
@@ -906,7 +906,7 @@ impl TonnetzTrainer {
                                     click_entity
                                         .update(cx, |trainer, cx| trainer.select_triad(triad, cx));
                                 })
-                                .child(triad.name()),
+                                .child(pretty_accidentals(&triad.name())),
                         )
                         .when(!is_last, |this| {
                             this.child(
