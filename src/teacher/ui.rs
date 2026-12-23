@@ -9,6 +9,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView as MarkdownView;
 use gpui_kit::{
     div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Context, ElementId,
@@ -1279,7 +1280,7 @@ impl TeacherWorkspace {
         let entity = cx.entity();
         let lesson_focus = self.lesson_focus.clone();
         let lesson_focused = self.lesson_focus.is_focused(window);
-        let thinking_pulse = self.thinking_phase % 2 == 0;
+        let thinking_pulse = (self.thinking_phase / 16) % 2 == 0;
         let status_label = match self.status {
             AgentStatus::Idle => (
                 "Ready",
@@ -1552,6 +1553,7 @@ impl TeacherWorkspace {
                     .id("teacher-lesson-scroll")
                     .debug_selector(|| "teacher-lesson-scroll".into())
                     .track_scroll(&self.lesson_scroll)
+                    .vertical_scrollbar(&self.lesson_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1566,7 +1568,7 @@ impl TeacherWorkspace {
     fn render_pending_surface(&self) -> AnyElement {
         let phase = self.thinking_phase;
         let dots = (0..3usize).map(|i| {
-            let wave = ((phase / 2) as usize + i) % 6;
+            let wave = ((phase / 5) as usize + i) % 6;
             let color = match wave {
                 0 => theme::ACCENT_BRIGHT,
                 1 => 0x9db2f5,
@@ -2468,6 +2470,7 @@ impl TeacherWorkspace {
                     .id("teacher-chat-scroll")
                     .debug_selector(|| "teacher-chat-scroll".into())
                     .track_scroll(&self.chat_scroll)
+                    .vertical_scrollbar(&self.chat_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -4262,7 +4265,7 @@ fn tool_activity_label(tool: Option<&str>, writing: bool) -> (&'static str, Stri
 fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) -> AnyElement {
     let (title, subtitle) = tool_activity_label(active_tool, writing);
     let dots = (0..3usize).map(|i| {
-        let wave = ((phase / 2) as usize + i) % 6;
+        let wave = ((phase / 5) as usize + i) % 6;
         let color = match wave {
             0 => theme::ACCENT_BRIGHT,
             1 => 0x9db2f5,
