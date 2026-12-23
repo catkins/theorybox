@@ -44,7 +44,7 @@ Optional configuration:
 | `OPENCODE_API_KEY` | — | Optional OpenCode Go fallback credential (in-app Keychain key wins) |
 | `THEORYBOX_TEACHER_MODEL` | `deepseek-v4.1-flash` | Fallback model id when no in-app model is saved |
 | `THEORYBOX_TEACHER_SETTINGS` | platform data dir | Explicit `teacher_settings.json` path |
-| `THEORYBOX_TEACHER_MAX_TURNS` | `12` | Model-call/turn budget per user prompt (clamped 2–50) |
+| `THEORYBOX_TEACHER_MAX_TURNS` | `30` | Model-call/turn budget per user prompt (clamped 2–100) |
 | `THEORYBOX_TEACHER_AWAIT_TIMEOUT_SECS` | `300` | Default `await_interaction` wait (clamped 5–900) |
 | `THEORYBOX_TEACHER_PROFILE` | platform default | Explicit profile JSON path |
 | `THEORYBOX_DATA_DIR` | platform default | Data directory containing `teacher_profile.json` |
@@ -179,9 +179,10 @@ Tools are registered as Rig dynamic typed tools with `schemars`-generated argume
 
 - Each user prompt starts a streaming Rig run. New user messages interrupt an in-flight turn; Cancel aborts it and returns the workspace to idle. `await_interaction` is aborted cleanly on cancellation.
 - `await_interaction` uses an in-memory interaction hub with a Tokio `Notify` queue. Tool future suspension costs no tokens and can also be woken by a surface action or text input so students can ask a question mid-exercise.
-- Turn budget is set by `max_turns`; invalid tool-call recovery and consecutive malformed-call limits are bounded (2 retries / 2 calls) and validation failures are reported as tool errors for the model to correct.
+- Turn budget is set by `max_turns` (default 30; `THEORYBOX_TEACHER_MAX_TURNS` configurable). If a reply exhausts its budget, the error message explains that the lesson so far is saved and the user can ask the teacher to continue or raise the budget; the runtime remains usable. Invalid tool-call recovery and consecutive malformed-call limits are bounded (2 retries / 2 calls) and validation failures are reported as tool errors for the model to correct.
 - Provider/model errors surface as a failed turn + visible error entry; the runtime remains usable for later prompts and the offline explanation is used when no backend is available.
 - Streaming text, tool-started/finished activity, reset-on-retried-model-turn and final response are all surfaced as `AgentEvent`s.
+- Lesson composition guidance in the system prompt encourages the model to put detailed explanations, comparisons and reference material into the main lesson surface (Markdown in `Text`/`Callout`/`Feedback`, `Row`/`Card`/diagrams/Piano/Staff/Playback), keep chat replies short and conversational, and batch tool calls into as few turns as possible (one`create_surface`, one full `update_components`, optional `update_data_model`).
 - Thinking feedback: sending a prompt immediately enters an animated Thinking state. The chat header switches to a highlighted, pulsing **Thinking…** pill; the transcript shows a bordered **IN PROGRESS** bubble with animated dots and tool-aware copy (e.g. *Designing your lesson*, *Setting up an exercise*, *Checking music theory*, *Waiting for your answer*, *Teacher is writing*), and the input placeholder changes to *Teacher is thinking — type to interrupt…*. The runtime poll loop repaints at 33 ms only while thinking or streaming events arrive.
 
 ## Persistence and progress
@@ -208,7 +209,9 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
 
 ## Renderer notes
 
-- Lesson pane and chat pane sit side by side inside the existing main content area; the sidebar gains **AI Teacher** as the first mode.
+- The AI Teacher content area is a single full-width column inside the existing main content area (no chat side panel): lesson header + full-width lesson surface on top, and a fixed-height **CONVERSATION** dock (transcript + prompt input) below it in the main panel. The app sidebar gains **AI Teacher** as the first mode.
+- Empty `createSurface` results (which arrive before `updateComponents` in live tool streams) render a calm **Building the lesson surface…** skeleton card rather than a missing-root error. Active exercises from a previous surface are cleared when the surface changes.
+- The settings panel opens in the conversation dock area (taller when open) instead of a sidebar modal.
 - The left sidebar can be collapsed globally from the **‹** icon beside the MODE heading. It becomes a 72 px icon rail with a **›** expand icon, vertical mode icons (plus current MIDI status dot), preserving the active mode and freeing horizontal space for the lesson or any other trainer. The collapsed state persists across mode switches until expanded.
 - The lesson pane scrolls independently (`ScrollHandle`), and the chat pane auto-scrolls to the newest message.
 - Chat replies, `Text`, `Callout` and `Feedback` component copy render Markdown natively through GPUI Kit's dark-themed `TextView` — bold/italic, headings, bullet/numbered lists, inline code, fenced code blocks, blockquotes, task lists, tables and safe `http(s)` links. The system prompt encourages concise, scannable Markdown in explanations without over-formatting.
@@ -225,8 +228,9 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
   - `26-teacher-agent-lesson.png` — scripted mock Rig agent constructs the comparison lesson through tools;
   - `27-teacher-adaptive.png` — after Cmaj7 is completed, the agent updates the lesson to C7 and waits for the student;
   - `28-teacher-lesson-complete.png` — final adapted explanation after C7 is completed;
+  - `24a-teacher-building-lesson.png` — intermediate empty `createSurface` renders the pending/skeleton building state instead of an error;
   - `26-teacher-thinking.png` — immediate animated thinking bubble + highlighted status pill + model label;
-  - `30-teacher-settings.png` — in-app settings panel with Keychain API key, model picker, lesson history and reset controls (previewed without touching real Keychain/settings);
+  - `30-teacher-settings.png` — full-width in-app settings panel in the conversation dock with Keychain API key, model picker, lesson history and reset controls (previewed without touching real Keychain/settings);
   - `31-teacher-reset-history.png` — after reset: archived lesson appears in Recent lessons;
   - `32-teacher-resumed.png` — archived lesson restored with surfaces/transcript;
   - `33-teacher-collapsed-sidebar.png` / `34-collapsed-sidebar-scales.png` — global collapsed sidebar icon rail in Teacher and Scales.

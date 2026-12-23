@@ -428,7 +428,16 @@ impl TeacherWorkspace {
             is_active || is_referenced || was_standalone || has_history
         });
         if let Some(active) = &self.active_exercise {
-            if !self.exercises.contains_key(active) {
+            let exists = self.exercises.contains_key(active);
+            let belongs_to_this_surface = self
+                .exercises
+                .get(active)
+                .map(|entry| {
+                    entry.component_id.is_none()
+                        || entry.surface_id.as_deref() == Some(surface.id.as_str())
+                })
+                .unwrap_or(false);
+            if !exists || !belongs_to_this_surface {
                 self.active_exercise = None;
             }
         }
@@ -1117,6 +1126,19 @@ impl TeacherWorkspace {
         self.skip_exercise(id, cx);
     }
 
+    pub fn sim_apply_surface_message(&mut self, message: ServerMessage, cx: &mut Context<Self>) {
+        if let Err(err) = self.surfaces.apply(&message) {
+            self.transcript.push(ChatDisplay {
+                role: TranscriptRole::System,
+                text: format!("Rejected surface message: {err}"),
+                streaming: false,
+            });
+        } else {
+            self.sync_exercises_from_surfaces();
+        }
+        cx.notify();
+    }
+
     pub fn sim_scroll_lesson_bottom(&mut self, cx: &mut Context<Self>) {
         self.lesson_scroll.scroll_to_bottom();
         cx.notify();
@@ -1257,11 +1279,97 @@ impl TeacherWorkspace {
         let entity = cx.entity();
         let lesson_focus = self.lesson_focus.clone();
         let lesson_focused = self.lesson_focus.is_focused(window);
-        let backend_status = match self.status {
-            AgentStatus::Idle => ("Ready", theme::SUCCESS),
-            AgentStatus::Thinking => ("Thinking…", theme::ACCENT_BRIGHT),
-            AgentStatus::WaitingForStudent => ("Waiting for you", theme::WARNING),
-            AgentStatus::Error => ("Offline", theme::DANGER),
+        let thinking_pulse = self.thinking_phase % 2 == 0;
+        let status_label = match self.status {
+            AgentStatus::Idle => (
+                "Ready",
+                theme::SUCCESS,
+                theme::SURFACE_RAISED,
+                theme::BORDER,
+                theme::TEXT_SECONDARY,
+            ),
+            AgentStatus::Thinking => (
+                "Thinking…",
+                if thinking_pulse {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::ACCENT
+                },
+                theme::ACCENT_DIM,
+                theme::ACCENT,
+                theme::ACCENT_BRIGHT,
+            ),
+            AgentStatus::WaitingForStudent => (
+                "Waiting for you",
+                theme::WARNING,
+                theme::SURFACE_RAISED,
+                theme::WARNING,
+                theme::WARNING,
+            ),
+            AgentStatus::Error => (
+                "Offline",
+                theme::DANGER,
+                theme::DANGER_DIM,
+                0x5a2a2c,
+                theme::DANGER,
+            ),
+        };
+        let gear_entity = entity.clone();
+        let connected = self.backend_label.starts_with("OpenCode");
+        let attention = !connected || self.show_credentials;
+        let gear_button = div()
+            .id("teacher-toggle-credentials")
+            .debug_selector(|| "teacher-toggle-credentials".into())
+            .w(px(34.0))
+            .h(px(34.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_lg()
+            .bg(rgb(if attention {
+                theme::ACCENT_SOFT
+            } else {
+                theme::SURFACE_RAISED
+            }))
+            .border_1()
+            .border_color(rgb(if attention {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            }))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+            .active(|s| s.opacity(0.85))
+            .text_size(px(16.0))
+            .text_color(rgb(if attention {
+                theme::ACCENT_BRIGHT
+            } else {
+                theme::TEXT_SECONDARY
+            }))
+            .on_click(move |_, _, cx| {
+                gear_entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
+            })
+            .child("⚙");
+        let stop_entity = entity.clone();
+        let stop_button: AnyElement = if self.busy {
+            ws_button(
+                "teacher-cancel".to_string(),
+                "Stop",
+                false,
+                true,
+                move |_, _, cx| {
+                    stop_entity.update(cx, |this, cx| {
+                        this.runtime.cancel();
+                        this.busy = false;
+                        this.status = AgentStatus::Idle;
+                        cx.notify();
+                    });
+                },
+            )
+            .into_any_element()
+        } else {
+            div().into_any_element()
         };
 
         let header = div()
@@ -1302,89 +1410,129 @@ impl TeacherWorkspace {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(status_label.2))
+                                    .border_1()
+                                    .border_color(rgb(status_label.3))
+                                    .child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(rgb(status_label.1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(if self.status == AgentStatus::Thinking {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(rgb(status_label.4))
+                                            .child(status_label.0),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(200.0))
+                                    .overflow_hidden()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("Model: {}", self.current_model)),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_full()
-                            .bg(rgb(theme::SURFACE_RAISED))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER))
+                            .child(gear_button)
+                            .child(stop_button)
                             .child(
                                 div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(rgb(backend_status.1)),
-                            )
-                            .child(
-                                div()
+                                    .id("teacher-use-keys")
+                                    .debug_selector(|| "teacher-use-keys".into())
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .bg(rgb(if lesson_focused {
+                                        theme::ACCENT_SOFT
+                                    } else {
+                                        theme::SURFACE_RAISED
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(if lesson_focused {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::BORDER
+                                    }))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                                    .on_click(move |_, window, cx| {
+                                        entity.update(cx, |this, cx| this.focus_piano(window, cx));
+                                    })
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
-                                    .child(backend_status.0),
+                                    .text_color(rgb(if lesson_focused {
+                                        theme::ACCENT_BRIGHT
+                                    } else {
+                                        theme::TEXT_SECONDARY
+                                    }))
+                                    .child("⌨ Play on keys"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .id("teacher-use-keys")
-                            .debug_selector(|| "teacher-use-keys".into())
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(rgb(if lesson_focused {
-                                theme::ACCENT_SOFT
-                            } else {
-                                theme::SURFACE_RAISED
-                            }))
-                            .border_1()
-                            .border_color(rgb(if lesson_focused {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER
-                            }))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                            .on_click(move |_, window, cx| {
-                                entity.update(cx, |this, cx| this.focus_piano(window, cx));
-                            })
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if lesson_focused {
-                                theme::ACCENT_BRIGHT
-                            } else {
-                                theme::TEXT_SECONDARY
-                            }))
-                            .child("⌨ Play on keys"),
                     ),
             );
 
         let body = if let Some(surface) = self.surfaces.active().cloned() {
-            let surface_id = surface.id.clone();
-            let mut children: Vec<AnyElement> =
-                vec![self.render_surface(&surface, &surface_id, cx)];
-            if let Some(active) = self.active_exercise.clone() {
-                let rendered = self.exercise_is_rendered_in(&surface, &active);
-                if !rendered {
-                    children.push(
-                        div()
-                            .mt(px(12.0))
-                            .child(self.render_exercise_by_id(&active, None, None, cx))
-                            .into_any_element(),
-                    );
+            let root_id = if surface.root_id.is_empty() {
+                "root"
+            } else {
+                surface.root_id.as_str()
+            };
+            if surface.components.is_empty() || surface.component(root_id).is_none() {
+                // createSurface arrives before updateComponents in a live tool
+                // stream; show a calm building state instead of an error.
+                self.render_pending_surface()
+            } else {
+                let surface_id = surface.id.clone();
+                let mut children: Vec<AnyElement> =
+                    vec![self.render_surface(&surface, &surface_id, cx)];
+                if let Some(active) = self.active_exercise.clone() {
+                    let rendered = self.exercise_is_rendered_in(&surface, &active);
+                    if !rendered {
+                        children.push(
+                            div()
+                                .mt(px(12.0))
+                                .child(self.render_exercise_by_id(&active, None, None, cx))
+                                .into_any_element(),
+                        );
+                    }
                 }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(children)
+                    .into_any_element()
             }
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .children(children)
-                .into_any_element()
         } else {
             let _ = &lesson_focus;
             self.render_empty_state(cx)
@@ -1396,7 +1544,7 @@ impl TeacherWorkspace {
             .flex_col()
             .flex_1()
             .min_w(px(0.0))
-            .h_full()
+            .min_h_0()
             .bg(rgb(theme::BG))
             .child(header)
             .child(
@@ -1411,6 +1559,91 @@ impl TeacherWorkspace {
                     .pt(px(6.0))
                     .pb(px(24.0))
                     .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn render_pending_surface(&self) -> AnyElement {
+        let phase = self.thinking_phase;
+        let dots = (0..3usize).map(|i| {
+            let wave = ((phase / 2) as usize + i) % 6;
+            let color = match wave {
+                0 => theme::ACCENT_BRIGHT,
+                1 => 0x9db2f5,
+                _ => 0x3c4a68,
+            };
+            div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb(color))
+        });
+        div()
+            .id("teacher-pending-surface")
+            .debug_selector(|| "teacher-pending-surface".into())
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .bg(rgb(theme::SURFACE))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .child(crate::exercise::section_label("SETTING UP YOUR LESSON"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .children(dots),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child("Building the lesson surface…"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(
+                    "The teacher is composing the native components and examples for your lesson.",
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(18.0))
+                            .rounded_md()
+                            .bg(rgb(theme::SURFACE_RAISED)),
+                    )
+                    .child(
+                        div()
+                            .w(relative(0.72))
+                            .h(px(12.0))
+                            .rounded_md()
+                            .bg(rgb(theme::SURFACE_RAISED)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(112.0))
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER)),
+                    ),
             )
             .into_any_element()
     }
@@ -2106,18 +2339,19 @@ impl TeacherWorkspace {
                 .into_any_element(),
         );
         div()
+            .w_full()
+            .h_full()
             .flex()
             .flex_col()
-            .px_3()
+            .px_4()
             .py_3()
             .bg(rgb(theme::SURFACE))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER))
             .child(
                 div()
                     .id("teacher-settings-scroll")
                     .debug_selector(|| "teacher-settings-scroll".into())
-                    .max_h(px(500.0))
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
@@ -2142,107 +2376,12 @@ impl TeacherWorkspace {
         })
     }
 
-    fn render_chat(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat_dock(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let input_has_focus = self.input_focus.is_focused(window)
             && self.surface_input_focus.is_none()
             && !self.credential_focus
             && !self.model_focus;
-        let thinking_pulse = self.thinking_phase % 2 == 0;
-        let status_label = match self.status {
-            AgentStatus::Idle => (
-                "Ready",
-                theme::SUCCESS,
-                theme::SURFACE_RAISED,
-                theme::BORDER,
-                theme::TEXT_SECONDARY,
-            ),
-            AgentStatus::Thinking => (
-                "Thinking…",
-                if thinking_pulse {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::ACCENT
-                },
-                theme::ACCENT_DIM,
-                theme::ACCENT,
-                theme::ACCENT_BRIGHT,
-            ),
-            AgentStatus::WaitingForStudent => (
-                "Waiting for you",
-                theme::WARNING,
-                theme::SURFACE_RAISED,
-                theme::WARNING,
-                theme::WARNING,
-            ),
-            AgentStatus::Error => (
-                "Error",
-                theme::DANGER,
-                theme::DANGER_DIM,
-                0x5a2a2c,
-                theme::DANGER,
-            ),
-        };
-        let cancel_button: AnyElement = if self.busy {
-            let entity = entity.clone();
-            ws_button(
-                "teacher-cancel".to_string(),
-                "Stop",
-                false,
-                true,
-                move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.runtime.cancel();
-                        this.busy = false;
-                        this.status = AgentStatus::Idle;
-                        cx.notify();
-                    });
-                },
-            )
-            .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        let key_button: AnyElement = {
-            let entity = entity.clone();
-            let connected = self.backend_label.starts_with("OpenCode");
-            let attention = !connected || self.show_credentials;
-            div()
-                .id("teacher-toggle-credentials")
-                .debug_selector(|| "teacher-toggle-credentials".into())
-                .w(px(34.0))
-                .h(px(34.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_lg()
-                .bg(rgb(if attention {
-                    theme::ACCENT_SOFT
-                } else {
-                    theme::SURFACE_RAISED
-                }))
-                .border_1()
-                .border_color(rgb(if attention {
-                    theme::ACCENT
-                } else {
-                    theme::BORDER
-                }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
-                .active(|s| s.opacity(0.85))
-                .text_size(px(16.0))
-                .text_color(rgb(if attention {
-                    theme::ACCENT_BRIGHT
-                } else {
-                    theme::TEXT_SECONDARY
-                }))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
-                })
-                .child("⚙")
-                .into_any_element()
-        };
 
         let retained: Vec<&ChatDisplay> = self
             .transcript
@@ -2275,7 +2414,7 @@ impl TeacherWorkspace {
         let status_line: Option<AnyElement> = if self.status == AgentStatus::WaitingForStudent {
             Some(
                 div()
-                    .mx_3()
+                    .mx_4()
                     .mb_2()
                     .px_3()
                     .py_2()
@@ -2300,13 +2439,12 @@ impl TeacherWorkspace {
         let send_entity = entity.clone();
 
         div()
-            .w(px(360.0))
             .flex_none()
-            .h_full()
+            .h(px(300.0))
             .flex()
             .flex_col()
             .bg(rgb(theme::SIDEBAR_BG))
-            .border_l_1()
+            .border_t_1()
             .border_color(rgb(theme::BORDER))
             .child(
                 div()
@@ -2314,72 +2452,17 @@ impl TeacherWorkspace {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap_2()
                     .px_4()
-                    .pt_3()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(rgb(theme::BORDER))
+                    .pt_2()
+                    .pb_1()
+                    .child(crate::exercise::section_label("CONVERSATION"))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .min_w(px(0.0))
-                            .child(crate::exercise::section_label("TEACHER"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .bg(rgb(status_label.2))
-                                    .border_1()
-                                    .border_color(rgb(status_label.3))
-                                    .child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(rgb(status_label.1)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(if self.status == AgentStatus::Thinking {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(rgb(status_label.4))
-                                            .child(status_label.0),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .max_w(px(160.0))
-                                    .overflow_hidden()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(format!("Model: {}", self.current_model)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(key_button)
-                            .child(cancel_button),
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Teacher explanations stream here · lessons render above"),
                     ),
             )
-            .when(self.show_credentials, |this| {
-                this.child(self.render_credentials_panel(cx))
-            })
             .child(
                 div()
                     .id("teacher-chat-scroll")
@@ -2388,8 +2471,8 @@ impl TeacherWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_3()
-                    .py_3()
+                    .px_4()
+                    .py_2()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -2412,87 +2495,83 @@ impl TeacherWorkspace {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_end()
                     .gap_2()
-                    .px_3()
-                    .pt_3()
-                    .pb_3()
+                    .px_4()
+                    .pt_2()
+                    .pb_2()
                     .border_t_1()
                     .border_color(rgb(theme::BORDER))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_end()
-                            .gap_2()
-                            .child(
+                            .id("teacher-chat-input")
+                            .debug_selector(|| "teacher-chat-input".into())
+                            .track_focus(&self.input_focus)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(38.0))
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE))
+                            .border_1()
+                            .border_color(rgb(if input_has_focus {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER
+                            }))
+                            .cursor_text()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                let focus = focus_for_click.clone();
+                                window.focus(&focus, cx);
+                                input_entity.update(cx, |this, cx| {
+                                    this.surface_input_focus = None;
+                                    this.credential_focus = false;
+                                    this.model_focus = false;
+                                    cx.notify();
+                                });
+                            })
+                            .child(if self.chat_input.is_empty() {
+                                let placeholder = match self.status {
+                                    AgentStatus::Thinking => {
+                                        "Teacher is thinking — type to interrupt…"
+                                    }
+                                    AgentStatus::WaitingForStudent => "Waiting for your answer…",
+                                    _ => "Ask your teacher…",
+                                };
                                 div()
-                                    .id("teacher-chat-input")
-                                    .debug_selector(|| "teacher-chat-input".into())
-                                    .track_focus(&self.input_focus)
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .min_h(px(38.0))
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .bg(rgb(theme::SURFACE))
-                                    .border_1()
-                                    .border_color(rgb(if input_has_focus {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER
-                                    }))
-                                    .cursor_text()
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        let focus = focus_for_click.clone();
-                                        window.focus(&focus, cx);
-                                        input_entity.update(cx, |this, cx| {
-                                            this.surface_input_focus = None;
-                                            this.credential_focus = false;
-                                            this.model_focus = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(if self.chat_input.is_empty() {
-                                        let placeholder = match self.status {
-                                            AgentStatus::Thinking => {
-                                                "Teacher is thinking — type to interrupt…"
-                                            }
-                                            AgentStatus::WaitingForStudent => "Waiting for your answer…",
-                                            _ => "Ask your teacher…",
-                                        };
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(theme::TEXT_FAINT))
-                                            .child(placeholder)
-                                    } else {
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(theme::TEXT))
-                                            .child(format!(
-                                                "{}{}",
-                                                self.chat_input,
-                                                if input_has_focus { "▍" } else { "" }
-                                            ))
-                                    }),
-                            )
-                            .child(ws_button(
-                                "teacher-send".to_string(),
-                                "Send",
-                                true,
-                                false,
-                                move |_, _, cx| {
-                                    send_entity.update(cx, |this, cx| this.send_chat(cx));
-                                },
-                            )),
+                                    .text_sm()
+                                    .text_color(rgb(theme::TEXT_FAINT))
+                                    .child(placeholder)
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(format!(
+                                        "{}{}",
+                                        self.chat_input,
+                                        if input_has_focus { "▍" } else { "" }
+                                    ))
+                            }),
                     )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Enter to send · Esc returns computer keys to the piano"),
-                    ),
+                    .child(ws_button(
+                        "teacher-send".to_string(),
+                        "Send",
+                        true,
+                        false,
+                        move |_, _, cx| {
+                            send_entity.update(cx, |this, cx| this.send_chat(cx));
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .pb_2()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Enter to send · Esc returns computer keys to the piano · Tab focuses chat"),
             )
             .into_any_element()
     }
@@ -3983,10 +4062,22 @@ impl gpui_kit::Render for TeacherWorkspace {
         div()
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(rgb(theme::BG))
             .child(self.render_lesson(window, cx))
-            .child(self.render_chat(window, cx))
+            .child(if self.show_credentials {
+                div()
+                    .flex_none()
+                    .h(px(420.0))
+                    .w_full()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER))
+                    .bg(rgb(theme::SURFACE))
+                    .child(self.render_credentials_panel(cx))
+                    .into_any_element()
+            } else {
+                self.render_chat_dock(window, cx)
+            })
     }
 }
 

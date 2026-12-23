@@ -1873,6 +1873,7 @@ Layout/general components:
 - Heading {text, level? 1-4}, Text {text, muted?}
 - Callout {tone?: info|tip|success|warning|error, title?, text}
 - Feedback {title?, message, tone?: info|success|warning|error}
+Text, Callout and Feedback accept Markdown (bold/italic, headings, bullet/numbered lists, inline code, code blocks, blockquotes, tables, links). Prefer Column/Row/Card layouts with a clear visual hierarchy; the lesson surface is full-width in the main panel.
 - Progress {label?, value: 0.0..1.0}
 - Button {label, action?:{name,context?}, primary?, disabled?}
 - Choice {label?, options:[strings], selected?, bind?, action?}

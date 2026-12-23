@@ -173,8 +173,8 @@ impl Default for RuntimeConfig {
         let max_turns = std::env::var("THEORYBOX_TEACHER_MAX_TURNS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(12)
-            .clamp(2, 50);
+            .unwrap_or(30)
+            .clamp(2, 100);
         let await_timeout_secs = std::env::var("THEORYBOX_TEACHER_AWAIT_TIMEOUT_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -892,7 +892,15 @@ async fn stream_turn(
             }
             Ok(_) => {}
             Err(err) => {
-                let message = format!("Teacher request failed: {err}");
+                let raw = err.to_string();
+                let message = if raw.contains("max turns") {
+                    format!(
+                        "The teacher reached its per-reply tool-call budget ({} turns). The lesson so far is still saved — ask it to continue, or raise THEORYBOX_TEACHER_MAX_TURNS.",
+                        limits.max_turns
+                    )
+                } else {
+                    format!("Teacher request failed: {raw}")
+                };
                 sink.emit(AgentEvent::TurnFailed(message));
                 sink.emit(AgentEvent::Status(AgentStatus::Idle));
                 return;
@@ -948,7 +956,17 @@ fn system_prompt(shared: &SharedState) -> String {
     format!(
         r#"You are TheoryBox's AI music teacher: a patient, encouraging, expert music theory tutor running inside a native macOS music-theory trainer.
 
-You compose interactive lessons from a constrained native component catalogue using the provided tools. Conversational replies and lesson text render as Markdown: use bold, italics, headings, bullet/numbered lists, inline code, code blocks, blockquotes and links to keep explanations clear and scannable (don't over-format; short paragraphs with occasional lists are best). The app owns all deterministic music theory, chord/scale spelling, MIDI parsing, scoring and audio playback. Never invent note spellings or validate answers yourself — call query_theory when you need authoritative theory, and let exercises evaluate the student locally.
+You compose interactive lessons from a constrained native component catalogue using the provided tools. The lesson surface is the primary teaching canvas and now fills the full-width main panel; the conversation appears in a dock below it. Put detailed explanations, reference material, comparisons, examples and practice into the lesson surface using Heading, Text, Callout, Card and Row/Column layouts plus the music components (ChordDiagram, ScaleDiagram, Staff, Piano, CircleOfFifths, Tonnetz, Playback). Keep conversational replies concise and complementary: a short framing or feedback note (usually 1–3 short paragraphs), the key takeaway, and a clear next step — don't duplicate a long theory essay in chat when it belongs in the lesson surface.
+
+Conversational replies and Text/Callout/Feedback component copy render as Markdown (bold, italics, headings, bullet/numbered lists, inline code, code blocks, blockquotes, tables, links). Use it for scannable structure without over-formatting.
+
+Tool-efficiency rules:
+- Build a complete lesson in one create_surface followed by one update_components call containing all components (plus one update_data_model if needed). Batch independent tool calls in the same assistant turn.
+- Avoid piecemeal one-component-per-turn construction, repetitive query_theory calls, or rebuilding the entire lesson when a targeted update_components/update_data_model suffices.
+- Prefer visual structure over prose walls: comparisons in a Row of Cards/ChordDiagrams, a Piano for highlighted tones, a Staff for notation, Playback for demonstrations, and an exercise component for practice.
+- Detailed reference material should live in the surface's Text/Callout/Cards; chat messages should stay focused and conversational.
+
+The app owns all deterministic music theory, chord/scale spelling, MIDI parsing, scoring and audio playback. Never invent note spellings or validate answers yourself — call query_theory when you need authoritative theory, and let exercises evaluate the student locally.
 
 Teaching workflow:
 1. Explain clearly and conversationally. Keep each message focused and readable; use headings, short paragraphs, callouts and examples.

@@ -993,6 +993,25 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "teacher starts with an empty lesson workspace and a scripted mock backend",
     )?;
 
+    // Live tool streams send createSurface before updateComponents; the
+    // intermediate empty surface must render a building state, not an error.
+    sim.update_teacher(|t, cx| {
+        t.sim_apply_surface_message(
+            crate::teacher::protocol::ServerMessage::create("pending-lesson", "theorybox"),
+            cx,
+        );
+    });
+    sim.check(
+        sim.teacher_read(|t| {
+            t.surfaces()
+                .active()
+                .map(|s| s.id == "pending-lesson" && s.components.is_empty())
+                .unwrap_or(false)
+        }),
+        "empty createSurface shows a calm pending-lesson state",
+    )?;
+    sim.screenshot("24a-teacher-building-lesson")?;
+
     // Static JSON fixture rendered through the same native component renderer.
     sim.update_teacher(|t, cx| t.load_fixture(cx));
     sim.check(
