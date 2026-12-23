@@ -8,7 +8,7 @@ The design has three deliberately separate layers:
 2. **Agent runtime** (`src/teacher/runtime.rs`) — Rig agent lifecycle, OpenCode Go inference, typed tool registry, surface manager, exercise bookkeeping, interaction suspension, cancellation and profile persistence. Runs on a dedicated Tokio thread; communicates with the UI only via typed channels.
 3. **Native renderer** (`src/teacher/ui.rs`) — maps protocol components onto TheoryBox's existing GPUI widgets (`piano`, `staff`, `circle`, `tonnetz`, `audio`, `exercise`), routes MIDI and mouse input locally, and renders the lesson + conversation panes.
 
-Music theory, note spelling, chord/scale construction, MIDI interpretation, scoring, mistakes and playback remain deterministic and local. The model is responsible for pedagogy, explanations and lesson composition, never for validating answers.
+Music theory, note spelling, chord/scale construction, MIDI interpretation, scoring, mistakes and playback remain deterministic and local. The model is responsible for pedagogy, explanations and lesson composition, never for validating answers. A separate best-effort decision-model layer (`src/teacher/decision.rs`) can add snappy pedagogical diagnosis after local grading without replacing deterministic validation.
 
 ## Enabling live inference, model selection and credentials
 
@@ -46,6 +46,7 @@ Optional configuration:
 | `THEORYBOX_TEACHER_SETTINGS` | platform data dir | Explicit `teacher_settings.json` path |
 | `THEORYBOX_TEACHER_MAX_TURNS` | `30` | Model-call/turn budget per user prompt (clamped 2–100) |
 | `THEORYBOX_TEACHER_AWAIT_TIMEOUT_SECS` | `300` | Default `await_interaction` wait (clamped 5–900) |
+| `THEORYBOX_TEACHER_DECISION_MODEL` | `jev-1.16` | OpenCode Go System One model for fast grading feedback (`off`/`none`/empty disables; uses the same Credential as live lessons) |
 | `THEORYBOX_TEACHER_PROFILE` | platform default | Explicit profile JSON path |
 | `THEORYBOX_DATA_DIR` | platform default | Data directory containing `teacher_profile.json` |
 
@@ -104,7 +105,12 @@ Text/number/bool fields accept either a literal or a binding object:
 
 General/layout: `Column`, `Row`, `Card`, `Divider`, `Heading`, `Text`, `Callout`, `Button`, `Choice`, `TextInput`, `Progress`, `Feedback`.
 
-Music theory: `Piano`, `Staff` (pitched notes, chord bars, or a complete scale), `ChordDiagram`, `ScaleDiagram`, `CircleOfFifths`, `Tonnetz`, `Playback`, and exercises `IntervalExercise`, `ChordExercise`, `ScaleExercise`, `ProgressionExercise`, `EarTrainingExercise`.
+Music theory: `Piano`, `Staff` (melody notes, chord bars, or a complete scale), `ChordDiagram`, `ScaleDiagram`, `Progression`, `Timeline`, `CircleOfFifths`, `Tonnetz`, `Playback`, and exercises `IntervalExercise`, `ChordExercise`, `ScaleExercise`, `ProgressionExercise`, `EarTrainingExercise`.
+
+- `Staff` accepts `key` + `mode` (`major` default / `minor`) for melodies and chord staves and an optional `timeSignature` (`"4/4"`, `"3/4"`). It renders the key signature on the stave and suppresses diatonic accidentals implied by the signature; scales derive their key signature automatically from the scale/root. Missing keys on melodies/chords use a deterministic key-signature fallback. Every staff has a Play button.
+- `ChordDiagram` and `ScaleDiagram` are playable cards: Play chord/scale buttons plus equally-sized clickable tone tiles for hearing individual notes. `Progression` renders built-in Roman-numeral progressions in a key as clickable chord tiles with a full-progression Play button and key-signature summary. `Timeline` renders labelled narrative events for history, form and step-by-step stories.
+- Note/key spellings use conventional ASCII in music fields (`"Bb"`, `"F#"`); the renderer displays proper `♭`/`♯` glyphs throughout Markdown text, exercise cards, diagrams, staff labels, key labels and chord tone tiles via `theory::pretty_accidentals`.
+- The bundled fixture demonstrates the richer lesson surface: playable chord comparison cards, a `ii–V–I` `Progression` in B♭ major, a B♭ major melody `Staff` with two-flat key signature and `4/4`, and a `Timeline` telling the story of the seventh.
 
 Component schemas are generated from the Rust types with `schemars`; the `update_components` tool's JSON Schema is the full catalogue schema. `protocol::catalog_prompt()` gives the model a compact human-readable summary.
 
@@ -155,6 +161,15 @@ Every MIDI note event is evaluated locally. The engine records mistakes and retu
 ```
 
 Statuses are `pending`, `completed` and `skipped`. Exercises support local Hint (toggle expected-note dots/details), Hear (demonstrate target via the synth), Retry and Skip. On completion or skip the UI sends only the structured `StudentEvent::ExerciseResult` to the runtime — never per-note inference calls.
+
+### Fast decision-model feedback
+
+`src/teacher/decision.rs` adds an optional OpenAI/TypeSafe Jev decision layer on OpenCode Go System One (`POST https://opencode.ai/inference/go/systemone/v1/systemone`, Bearer API key, models such as `jev-1.14`, `jev-1.16`, `gemini-decision-1`, `gpt-6-luna-decision`). It is only a fast pedagogical classifier, never the grader:
+
+- Local deterministic grading still runs immediately and produces `ExerciseResult` + local feedback.
+- Meaningful wrong attempts while pending emit `StudentEvent::ExerciseAttempt` (never wakes the main teacher turn) and completion/skip emits `ExerciseResult`. The live runtime asynchronously asks the decision model to classify the likely misconception and best next step using typed choices (`FeedbackCategory`, `FeedbackNext`) and the current exercise spec, expected notes, mistakes and student progress summary.
+- Answers return as typed `QuickFeedback` (`AgentEvent::QuickFeedback`) and render as a `FAST FEEDBACK` card in the exercise (title, template-rendered tip using local expected/played notes, next-step pill, model/latency/confidence). Text is rendered through deterministic templates so the model cannot invent note spellings.
+- The request times out after 4 seconds and fails silently; without a key, with `THEORYBOX_TEACHER_DECISION_MODEL=off`, or under the mock simulator/tests the feature is disabled and the existing local UI is unchanged. `spawn_mock` disables live decision calls so deterministic tests and screenshots never hit the network or Keychain.
 
 ## Agent runtime and tools
 
@@ -217,13 +232,17 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
 - Chat replies, `Text`, `Callout` and `Feedback` component copy render Markdown natively through GPUI Kit's dark-themed `TextView` — bold/italic, headings, bullet/numbered lists, inline code, fenced code blocks, blockquotes, task lists, tables and safe `http(s)` links. The system prompt encourages concise, scannable Markdown in explanations without over-formatting.
 - Chat input uses a tracked `FocusHandle`; while focused, keystrokes edit text instead of playing piano notes. `Enter` sends, `Escape` (or **⌨ Play on keys**) returns computer keys to the piano. Platform shortcuts such as `⌘Q` are not consumed. `TextInput` surface components share the same focused-input path.
 - `CircleOfFifths` reuses `src/circle.rs` through a clonable-closure overload so each component can own its selection. `Tonnetz` shows the current triad with clickable P/L/R transforms (reusing `Triad`/`Transform` semantics and audio). `Staff`, `Piano`, and diagrams reuse `staff.rs`, `piano.rs`, `theory.rs`, and `music.rs`.
-- The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button.
+- `ChordDiagram` and `ScaleDiagram` render balanced, equal-width playable tone tiles and a compact accent Play button; `Progression` renders clickable Roman-numeral chord tiles and a Play progression button. `Staff` renders key-signature glyphs after the treble clef (correct sharp/flat order and positions), natural/chromatic accidentals relative to the key, optional time signature, and a Play button; melody/chord staves show their key context in the header. `Timeline` renders a numbered vertical rail with labelled events and Markdown detail.
+- `theory::pretty_accidentals` converts ASCII note accidentals (`Bb`, `F#`, `Ebb`, `F##`) into typographic `♭`/`♯` glyphs only in note-like tokens, leaving prose and Markdown intact; it is applied to all teacher-rendered text, choices, options, key labels, exercise feedback/prompts and diagram/staff labels.
+- The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button. It includes polished chord cards, a playable progression, a key-signed melody staff and a narrative timeline.
 
 ## Testing
 
-- `cargo test` — protocol validation/atomicity/bindings/schema, exercise evaluation and mistakes, profile persistence and progress summaries, model settings precedence/round-trip, lesson archive cap/ordering/round-trip, credential validation/Keychain-backend contract (with an injectable in-memory backend), reset/resume runtime flow, deterministic Rig mock-agent lessons (including tool-driven lesson construction, `await_interaction` resumption, cancellation, invalid-payload recovery, progress restore, theory queries).
+- `cargo test` (125 tests) — protocol validation/atomicity/bindings/schema including rich Staff/Progression/Timeline props, exercise evaluation and mistakes, profile persistence and progress summaries, model settings precedence/round-trip, lesson archive cap/ordering/round-trip, credential validation/Keychain-backend contract (with an injectable in-memory backend), reset/resume runtime flow, deterministic Rig mock-agent lessons (including tool-driven lesson construction, `await_interaction` resumption, cancellation, invalid-payload recovery, progress restore, theory queries), key-signature spelling/fallback helpers, staff key-signature accidental suppression, decision-model resolution/templates and playable chord voicings.
 - Simulator (`cargo run --features sim -- --sim sim-out`) — existing 23 steps plus:
-  - `24-teacher-fixture.png` — static JSON lesson fixture rendered through native components;
+  - `24-teacher-fixture.png` — static JSON lesson fixture rendered through native components (polished playable chord cards);
+  - `24b-teacher-rich-components.png` — scrolled fixture showing the playable `Progression` and B♭ major melody `Staff` with key signature;
+  - `24c-teacher-melody-timeline.png` — scrolled fixture showing the melody staff, keyboard and narrative `Timeline`;
   - `25-teacher-local-feedback.png` — wrong chord locally evaluated without inference (and scrolled exercise view);
   - `26-teacher-agent-lesson.png` — scripted mock Rig agent constructs the comparison lesson through tools;
   - `27-teacher-adaptive.png` — after Cmaj7 is completed, the agent updates the lesson to C7 and waits for the student;
@@ -236,4 +255,4 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
   - `33-teacher-collapsed-sidebar.png` / `34-collapsed-sidebar-scales.png` — global collapsed sidebar icon rail in Teacher and Scales.
 - Neither unit tests nor the simulator require an API key or live inference. The scripted mock model runs the real Rig agent loop and real tool registry.
 
-Current intentionally scoped limits: the custom protocol subset above (no function-call expressions or list templates), simplified `Tonnetz` lesson card rather than embedding the full 820×445 explorer, and `Staff` supporting pitched notes/chord bars/scale rather than arbitrary multi-voice notation.
+Current intentionally scoped limits: the custom protocol subset above (no function-call expressions or list templates), simplified `Tonnetz` lesson card rather than embedding the full 820×445 explorer, and `Staff` supporting single-voice melodies, chord bars and scales with key/time signatures rather than rhythmic durations, ties, dynamics or arbitrary multi-voice notation.

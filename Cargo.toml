@@ -18,6 +18,7 @@ schemars = { version = "1.2", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 rig-core = { version = "0.48.0-rc.3", features = ["reqwest", "rustls"] }
 rig-agent = { version = "0.48.0-rc.3" }
+rig-typesafeai = { version = "0.48.0-rc.3", features = ["reqwest"] }
 
 [dev-dependencies]
 rig-core = { version = "0.48.0-rc.3", features = ["reqwest", "rustls", "test-utils"] }

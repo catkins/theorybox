@@ -218,6 +218,158 @@ pub fn interval(index: usize) -> Option<(&'static str, u8)> {
     INTERVALS.get(index).copied()
 }
 
+/// Key-signature count for a spelled key (`"Bb"` major, `"G#"` minor, ...).
+/// Preserves enharmonic spelling so `Gb` is six flats and `F#` six sharps.
+pub fn key_signature_fifths(key: &str, mode: &str) -> Option<i8> {
+    theory::key_signature_fifths_for_name(key, mode)
+}
+
+/// Strip a trailing octave from a pitched note name (`"Bb4"` -> `"Bb"`).
+pub fn pitch_name_from_pitched(note: &str) -> &str {
+    note.trim().trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+fn key_candidates() -> [(&'static str, i8); 15] {
+    [
+        ("Cb", -7),
+        ("Gb", -6),
+        ("Db", -5),
+        ("Ab", -4),
+        ("Eb", -3),
+        ("Bb", -2),
+        ("F", -1),
+        ("C", 0),
+        ("G", 1),
+        ("D", 2),
+        ("A", 3),
+        ("E", 4),
+        ("B", 5),
+        ("F#", 6),
+        ("C#", 7),
+    ]
+}
+
+/// Deterministic fallback for a melody that omitted an explicit `key`: pick
+/// the major key signature whose scale matches the notes' spellings best.
+pub fn infer_major_fifths_for_notes(notes: &[String]) -> i8 {
+    if notes.is_empty() {
+        return 0;
+    }
+    let parsed: Vec<(String, Option<u8>)> = notes
+        .iter()
+        .map(|note| {
+            let name = pitch_name_from_pitched(note).to_string();
+            let pc = note_pc(&name).or_else(|| note_midi(note).map(|midi| midi % 12));
+            (name, pc)
+        })
+        .collect();
+    let first_pc = parsed.first().and_then(|(_, pc)| *pc);
+    let last_pc = parsed.last().and_then(|(_, pc)| *pc);
+    let mut best = (f32::NEG_INFINITY, 0i8);
+    for (tonic, fifths) in key_candidates() {
+        let Some(scale) = theory::major_scale_from_name(tonic) else {
+            continue;
+        };
+        let scale_pcs: Vec<u8> = scale.iter().filter_map(|name| note_pc(name)).collect();
+        let tonic_pc = note_pc(tonic).unwrap_or(0);
+        let mut score = 0.0f32;
+        for (name, pc) in &parsed {
+            if scale.iter().any(|degree| degree == name) {
+                score += 2.0;
+            } else if pc.map(|pc| scale_pcs.contains(&pc)).unwrap_or(false) {
+                score += 0.25;
+            } else {
+                score -= 1.5;
+            }
+        }
+        if first_pc == Some(tonic_pc) {
+            score += 0.6;
+        }
+        if last_pc == Some(tonic_pc) {
+            score += 0.6;
+        }
+        let tie = |f: i8| -((f.abs() as f32) * 0.01);
+        if score + tie(fifths) > best.0 {
+            best = (score + tie(fifths), fifths);
+        }
+    }
+    best.1
+}
+
+/// Deterministic fallback for a chord staff that omitted an explicit `key`:
+/// score major/minor keys by how well their diatonic chords fit the supplies
+/// chords, preferring the first chord as tonic, then smaller key signatures.
+/// `chords` holds `(root_name, quality_index)`.
+pub fn infer_fifths_for_chords(chords: &[(String, usize)]) -> i8 {
+    if chords.is_empty() {
+        return 0;
+    }
+    let first_root_pc = chords
+        .first()
+        .and_then(|(root, _)| tonic_pc(root).or_else(|| note_pc(root)));
+    let infos: Vec<(u8, Vec<u8>)> = chords
+        .iter()
+        .map(|(root, q)| {
+            let root_pc = tonic_pc(root).or_else(|| note_pc(root)).unwrap_or(0);
+            let pcs = chord_info(root, *q)
+                .map(|(pcs, _, _)| pcs)
+                .unwrap_or_default();
+            (root_pc, pcs)
+        })
+        .collect();
+    let mut best = (f32::NEG_INFINITY, 0i8);
+    let mut candidates: Vec<(Key, bool)> = Vec::new();
+    for pc in 0..12u8 {
+        candidates.push((Key::major(pc), true));
+        candidates.push((Key::minor(pc), false));
+    }
+    for (key, is_major) in candidates {
+        let scale_pcs = key.scale_pcs();
+        let mut score = 0.0f32;
+        for (root_pc, pcs) in &infos {
+            if let Some(degree) = scale_pcs.iter().position(|pc| pc == root_pc) {
+                let expected = theory::chord_in_key(&key, degree);
+                let expected_set: std::collections::BTreeSet<u8> =
+                    expected.pcs.iter().copied().collect();
+                let input_set: std::collections::BTreeSet<u8> = pcs.iter().copied().collect();
+                if expected_set == input_set {
+                    score += 3.0;
+                } else if pcs.iter().all(|pc| scale_pcs.contains(pc)) {
+                    score += 1.5;
+                } else {
+                    score += 0.2;
+                }
+            } else {
+                score -= 2.0;
+            }
+        }
+        if let Some(first_pc) = first_root_pc {
+            if first_pc == key.tonic {
+                score += 1.0;
+            }
+            if is_major {
+                score += 0.05;
+            }
+        }
+        let fifths = theory::key_signature_fifths(key);
+        let adjusted = score - (fifths.abs() as f32) * 0.01;
+        if adjusted > best.0 {
+            best = (adjusted, fifths);
+        }
+    }
+    let mut fifths = best.1;
+    // Canonical `Key` only stores pitch classes; recover flat/sharp direction
+    // when the caller's chord names are consistently spelled one way.
+    let has_flat = chords.iter().any(|(root, _)| root.contains('b'));
+    let has_sharp = chords.iter().any(|(root, _)| root.contains('#'));
+    if has_flat && !has_sharp && fifths > 0 {
+        fifths = -fifths;
+    } else if has_sharp && !has_flat && fifths < 0 {
+        fifths = -fifths;
+    }
+    fifths
+}
+
 /// Note spelling for a pitch class in a key (e.g. `Eb` in Bb major).
 pub fn spell_in_key(key: Key, pc: u8) -> String {
     key.spell_pc(pc).to_string()
@@ -445,5 +597,51 @@ mod tests {
         assert_eq!(pcs, vec![0, 4, 7, 10]);
         assert_eq!(names, ["C", "E", "G", "Bb"]);
         assert_eq!(name, "C7");
+    }
+
+    #[test]
+    fn key_signatures_and_fallbacks_preserve_spelling() {
+        assert_eq!(key_signature_fifths("Gb", "major"), Some(-6));
+        assert_eq!(key_signature_fifths("F#", "major"), Some(6));
+        assert_eq!(key_signature_fifths("Bb", "major"), Some(-2));
+        assert_eq!(key_signature_fifths("G#", "minor"), Some(5));
+        assert_eq!(
+            infer_major_fifths_for_notes(&[
+                "Bb3".into(),
+                "C4".into(),
+                "D4".into(),
+                "Eb4".into(),
+                "F4".into(),
+                "G4".into(),
+                "A4".into(),
+                "Bb4".into()
+            ]),
+            -2
+        );
+        assert_eq!(
+            infer_major_fifths_for_notes(&[
+                "D4".into(),
+                "E4".into(),
+                "F#4".into(),
+                "G4".into(),
+                "A4".into(),
+                "B4".into(),
+                "C#5".into(),
+                "D5".into()
+            ]),
+            2
+        );
+        let bb_ii_v_i = vec![
+            ("C".to_string(), quality_index("m7").unwrap()),
+            ("F".to_string(), quality_index("7").unwrap()),
+            ("Bb".to_string(), quality_index("maj7").unwrap()),
+        ];
+        assert_eq!(infer_fifths_for_chords(&bb_ii_v_i), -2);
+        let c_i_iv_v = vec![
+            ("C".to_string(), quality_index("maj7").unwrap()),
+            ("F".to_string(), quality_index("maj7").unwrap()),
+            ("G".to_string(), quality_index("7").unwrap()),
+        ];
+        assert_eq!(infer_fifths_for_chords(&c_i_iv_v), 0);
     }
 }

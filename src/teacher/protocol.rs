@@ -428,6 +428,16 @@ pub struct ScaleSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineEvent {
+    /// Short era/step label shown in the marker rail, e.g. `"1900s"` or `"Bar 5"`.
+    pub label: DynamicString,
+    pub title: DynamicString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<DynamicString>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "component")]
 pub enum ComponentSpec {
     // ---- General layout / primitives ----
@@ -528,7 +538,7 @@ pub enum ComponentSpec {
     Staff {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<DynamicString>,
-        /// Pitched notes in order, e.g. `["C4", "E4", "G4"]`.
+        /// Pitched melody notes in order, e.g. `["C4", "E4", "G4"]`.
         #[serde(default)]
         notes: Vec<String>,
         /// One or more chord bars on the staff.
@@ -537,6 +547,46 @@ pub enum ComponentSpec {
         /// A complete scale on the staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scale: Option<ScaleSpec>,
+        /// Key context for notes/chords (e.g. `"Bb"`, `"F#"`). Scales derive
+        /// their key signature automatically; when omitted for a melody/chord
+        /// staff the renderer infers a fitting key signature.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// major | minor (default major), used with `key`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        /// Optional time signature shown on the staff, e.g. `"4/4"`, `"3/4"`.
+        #[serde(
+            rename = "timeSignature",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        time_signature: Option<String>,
+    },
+    /// Playable chord progression with Roman-numeral tiles and a full
+    /// progression playback button.
+    Progression {
+        key: String,
+        /// major (default) | minor
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        /// Built-in progression name, e.g. `"ii – V – I"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progression: Option<String>,
+        #[serde(
+            rename = "progressionIndex",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        progression_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<DynamicString>,
+    },
+    /// Vertical annotated timeline for narrative lessons, history and form.
+    Timeline {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<DynamicString>,
+        events: Vec<TimelineEvent>,
     },
     ChordDiagram {
         root: String,
@@ -1214,6 +1264,18 @@ fn component_text_len(component: &Component) -> usize {
         Staff { title, .. } => opt(title),
         ChordDiagram { title, .. } => opt(title),
         ScaleDiagram { title, .. } => opt(title),
+        Progression { title, .. } => opt(title),
+        Timeline { title, events } => {
+            opt(title)
+                + events
+                    .iter()
+                    .map(|event| {
+                        dyn_len(&event.label)
+                            + dyn_len(&event.title)
+                            + event.detail.as_ref().map(dyn_len).unwrap_or(0)
+                    })
+                    .sum::<usize>()
+        }
         Playback { label, .. } => opt(label),
         _ => 0,
     }
@@ -1359,6 +1421,9 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             notes,
             chords,
             scale,
+            key,
+            mode,
+            time_signature,
         } => {
             title.as_ref().map(|t| t.validate("title")).transpose()?;
             let total = notes.len() + chords.len() + usize::from(scale.is_some());
@@ -1367,6 +1432,31 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             }
             if notes.len() > 32 || chords.len() > 8 {
                 return fail("staff has too many notes or chords".into());
+            }
+            let mode_value = mode.as_deref().unwrap_or("major");
+            if !matches!(mode_value, "major" | "minor") {
+                return fail("staff mode must be 'major' or 'minor'".into());
+            }
+            if let Some(key) = key {
+                if music::note_pc(key).is_none() {
+                    return fail(format!("invalid staff key '{key}'"));
+                }
+                if music::key_signature_fifths(key, mode_value).is_none() {
+                    return fail(format!("invalid staff key '{key}'"));
+                }
+            }
+            if let Some(signature) = time_signature {
+                let valid = signature
+                    .split_once('/')
+                    .map(|(num, den)| {
+                        let parse =
+                            |part: &str| part.parse::<u8>().ok().filter(|n| (1..=32).contains(n));
+                        parse(num).is_some() && parse(den).is_some()
+                    })
+                    .unwrap_or(false);
+                if !valid {
+                    return fail("staff timeSignature must look like '4/4' or '3/4'".into());
+                }
             }
             for note in notes {
                 if music::note_midi(note).is_none() {
@@ -1426,6 +1516,55 @@ fn validate_component_props(component: &Component) -> Result<(), ProtocolError> 
             }
             if music::scale_index(scale).is_none() {
                 return fail(format!("unknown scale '{scale}'"));
+            }
+        }
+        Progression {
+            key,
+            mode,
+            progression,
+            progression_index,
+            title,
+        } => {
+            title.as_ref().map(|t| t.validate("title")).transpose()?;
+            if music::note_pc(key).is_none() {
+                return fail(format!("invalid progression key '{key}'"));
+            }
+            let mode_value = mode.as_deref().unwrap_or("major");
+            let theory_mode = match mode_value {
+                "major" => theory::Mode::Major,
+                "minor" => theory::Mode::Minor,
+                _ => return fail("progression mode must be 'major' or 'minor'".into()),
+            };
+            if progression.is_some() || progression_index.is_some() {
+                if music::progression_index(
+                    theory_mode,
+                    progression.as_deref().unwrap_or(""),
+                    *progression_index,
+                )
+                .is_none()
+                {
+                    return fail("unknown progression name/index for this mode".into());
+                }
+            }
+            if let Some(progression) = progression {
+                if progression.len() > 200 {
+                    return fail("progression name is too long".into());
+                }
+            }
+        }
+        Timeline { title, events } => {
+            title.as_ref().map(|t| t.validate("title")).transpose()?;
+            if events.is_empty() || events.len() > 16 {
+                return fail("timeline needs 1–16 events".into());
+            }
+            for event in events {
+                event.label.validate("event.label")?;
+                event.title.validate("event.title")?;
+                event
+                    .detail
+                    .as_ref()
+                    .map(|detail| detail.validate("event.detail"))
+                    .transpose()?;
             }
         }
         CircleOfFifths {
@@ -1882,9 +2021,12 @@ Text fields accept a literal string or a binding object {"path":"/dot/path"} int
 
 Music components:
 - Piano {highlightedNotes:[pitch-class names e.g. "C","Eb","F#"], label?}
-- Staff {title?, notes?:["C4",...], chords?:[{root,quality,label?}], scale?:{root,scale}}
-- ChordDiagram {root, quality, inversion?, title?}
-- ScaleDiagram {root, scale, title?}
+- Staff {title?, notes?:["C4",...], chords?:[{root,quality,label?}], scale?:{root,scale}, key?, mode?: major|minor, timeSignature?}
+  notes renders a melody on the staff; chords renders a chord progression; scale renders a complete scale. Pass key (and mode when minor) for melodies and chord staves so the correct key signature is drawn; scales derive it automatically. Includes a Play button. Use ASCII spellings like "Bb" and "F#" in note/key names — the renderer displays proper ♭/♯ glyphs.
+- ChordDiagram {root, quality, inversion?, title?}  (playable chord card with Play chord and clickable chord-tone tiles)
+- ScaleDiagram {root, scale, title?}  (playable scale card)
+- Progression {key, mode?: major|minor, progression? (built-in name), progressionIndex?, title?}  (Roman-numeral chord tiles; click a chord or Play progression)
+- Timeline {title?, events:[{label, title, detail?}]}  (annotated narrative rail for history, form or step-by-step stories)
 - CircleOfFifths {selected?, mode?: major|minor, style?: compact|large, action?}
 - Tonnetz {root, quality?: major|minor, action?}
 - Playback {label?, notes?:["C4",...], chords?:[["C4","E4","G4"],...], stepMs?, autoplay?}
@@ -2238,6 +2380,101 @@ mod tests {
             "updateComponents": {"surfaceId": "s", "components": [{"id":"root","component":"IFrame"}]}
         }));
         assert!(unknown_component.is_err());
+    }
+
+    #[test]
+    fn validates_rich_lesson_components_and_rejects_bad_music_props() {
+        let mut store = SurfaceStore::default();
+        store
+            .apply(&ServerMessage::create("rich", CATALOG_ID))
+            .unwrap();
+        let payload: ServerMessage = serde_json::from_value(json!({
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": "rich",
+                "components": [
+                    {"id":"root","component":"Column","children":["melody","progression","timeline","chord"]},
+                    {"id":"melody","component":"Staff","title":"Melody in Bb major","notes":["Bb3","D4","F4","A4"],"key":"Bb","mode":"major","timeSignature":"4/4"},
+                    {"id":"progression","component":"Progression","key":"Bb","mode":"major","progression":"ii – V – I","title":"ii–V–I in B♭ major"},
+                    {"id":"timeline","component":"Timeline","title":"Story","events":[
+                        {"label":"1900s","title":"First event","detail":"Some *detail*"},
+                        {"label":"Today","title":"Second event"}
+                    ]},
+                    {"id":"chord","component":"ChordDiagram","root":"F","quality":"7","inversion":1}
+                ]
+            }
+        }))
+        .unwrap();
+        store.apply(&payload).unwrap();
+        let surface = store.active().unwrap();
+        assert_eq!(surface.components.len(), 5);
+
+        let bad_staff: ServerMessage = serde_json::from_value(json!({
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": "rich",
+                "components": [
+                    {"id":"root","component":"Column","children":["melody"]},
+                    {"id":"melody","component":"Staff","notes":["C4"],"key":"Bb","mode":"dorian"}
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            store.apply(&bad_staff).unwrap_err().code,
+            "INVALID_COMPONENT"
+        );
+
+        let bad_timeline: ServerMessage = serde_json::from_value(json!({
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": "rich",
+                "components": [
+                    {"id":"root","component":"Column","children":["timeline"]},
+                    {"id":"timeline","component":"Timeline","events":[]}
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            store.apply(&bad_timeline).unwrap_err().code,
+            "INVALID_COMPONENT"
+        );
+
+        let bad_progression: ServerMessage = serde_json::from_value(json!({
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": "rich",
+                "components": [
+                    {"id":"root","component":"Column","children":["progression"]},
+                    {"id":"progression","component":"Progression","key":"Bb","mode":"major","progressionIndex":99}
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            store.apply(&bad_progression).unwrap_err().code,
+            "INVALID_COMPONENT"
+        );
+
+        let bad_time: ServerMessage = serde_json::from_value(json!({
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": "rich",
+                "components": [
+                    {"id":"root","component":"Column","children":["melody"]},
+                    {"id":"melody","component":"Staff","notes":["C4"],"timeSignature":"4"}
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            store.apply(&bad_time).unwrap_err().code,
+            "INVALID_COMPONENT"
+        );
+        // Failed updates leave the previous rich surface intact.
+        assert_eq!(store.active().unwrap().id, "rich");
+        assert_eq!(store.active().unwrap().components.len(), 5);
     }
 
     #[test]

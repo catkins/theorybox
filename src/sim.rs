@@ -1028,6 +1028,11 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "fixture exercise component becomes the active local exercise",
     )?;
     sim.screenshot("24-teacher-fixture")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(365.0, cx));
+    sim.screenshot("24b-teacher-rich-components")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(930.0, cx));
+    sim.screenshot("24c-teacher-melody-timeline")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
 
     // Local MIDI feedback: a wrong chord is captured without inference.
     sim.play_teacher_chord(&[60, 64, 67, 70], false); // C7 instead of Cmaj7
@@ -1076,7 +1081,7 @@ pub fn run(out_dir: &Path) -> Result<()> {
             t.surfaces()
                 .active()
                 .map(|s| {
-                    s.components.len() == 13
+                    s.components.len() == 16
                         && s.component("keyboard").is_some()
                         && s.component("comparison").is_some()
                         && s.component("demo").is_some()

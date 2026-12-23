@@ -6742,6 +6742,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rig-typesafeai"
+version = "0.48.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8497dd0fc564a41aed76ba2857b83884504f03b542fb089cc8cb2d0ea1c87366"
+dependencies = [
+ "http",
+ "rig-core",
+ "rig-reqwest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7739,6 +7752,7 @@ dependencies = [
  "rand 0.10.5",
  "rig-agent",
  "rig-core",
+ "rig-typesafeai",
  "schemars",
  "security-framework",
  "serde",

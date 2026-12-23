@@ -22,13 +22,15 @@ use crate::midi::MidiEvent;
 use crate::piano::{self, PianoState};
 use crate::staff::{self, NoteState, StaffChord, StaffScaleNote};
 use crate::teacher::credentials::{self, CredentialSource};
+use crate::teacher::decision::{FeedbackTone, QuickFeedback};
 use crate::teacher::exercise::{Exercise, ExerciseResult, ExerciseSpec, ExerciseStatus};
 use crate::teacher::fixtures;
 use crate::teacher::history::{self, LessonSummary};
 use crate::teacher::music;
 use crate::teacher::progress::TranscriptRole;
 use crate::teacher::protocol::{
-    ActionDef, ClientAction, Component, ComponentSpec, ServerMessage, Surface, SurfaceStore,
+    ActionDef, ClientAction, Component, ComponentSpec, DynamicString, ServerMessage, Surface,
+    SurfaceStore,
 };
 use crate::teacher::runtime::{
     AgentEvent, AgentStatus, RuntimeCommand, StudentEvent, TeacherRuntimeHandle,
@@ -67,6 +69,8 @@ struct ExerciseEntry {
     component_id: Option<String>,
     surface_id: Option<String>,
     result_sent: bool,
+    last_attempt_mistakes: usize,
+    quick_feedback: Option<QuickFeedback>,
 }
 
 pub struct TeacherWorkspace {
@@ -300,6 +304,8 @@ impl TeacherWorkspace {
                             component_id,
                             surface_id,
                             result_sent: false,
+                            last_attempt_mistakes: 0,
+                            quick_feedback: None,
                         },
                     );
                     created = true;
@@ -315,6 +321,14 @@ impl TeacherWorkspace {
                             audio::play(&blocks, step);
                         }
                     }
+                }
+            }
+            AgentEvent::QuickFeedback {
+                exercise_id,
+                feedback,
+            } => {
+                if let Some(entry) = self.exercises.get_mut(&exercise_id) {
+                    entry.quick_feedback = Some(feedback);
                 }
             }
             AgentEvent::PlayMusic { blocks, step_secs } => {
@@ -409,6 +423,8 @@ impl TeacherWorkspace {
                             component_id: Some(component.id.clone()),
                             surface_id: Some(surface.id.clone()),
                             result_sent: false,
+                            last_attempt_mistakes: 0,
+                            quick_feedback: None,
                         },
                     );
                 }
@@ -482,18 +498,27 @@ impl TeacherWorkspace {
             }
         }
         let mut result_to_send: Option<ExerciseResult> = None;
+        let mut attempt_to_send: Option<ExerciseResult> = None;
         if let Some(active) = self.active_exercise.clone() {
             if let Some(entry) = self.exercises.get_mut(&active) {
                 let completed = entry.exercise.handle_midi(event);
                 if completed && !entry.result_sent {
                     entry.result_sent = true;
                     result_to_send = Some(entry.exercise.result());
+                } else if entry.exercise.status() == ExerciseStatus::Pending
+                    && entry.exercise.mistakes().len() > entry.last_attempt_mistakes
+                {
+                    entry.last_attempt_mistakes = entry.exercise.mistakes().len();
+                    attempt_to_send = Some(entry.exercise.result());
                 }
             }
         }
         if let Some(result) = result_to_send {
             self.runtime
                 .send_student(StudentEvent::ExerciseResult { result });
+        } else if let Some(result) = attempt_to_send {
+            self.runtime
+                .send_student(StudentEvent::ExerciseAttempt { result });
         }
         cx.notify();
     }
@@ -521,6 +546,8 @@ impl TeacherWorkspace {
         if let Some(entry) = self.exercises.get_mut(exercise_id) {
             entry.exercise.reset();
             entry.result_sent = false;
+            entry.last_attempt_mistakes = 0;
+            entry.quick_feedback = None;
             self.active_exercise = Some(exercise_id.to_string());
             cx.notify();
         }
@@ -545,16 +572,25 @@ impl TeacherWorkspace {
 
     fn answer_ear(&mut self, exercise_id: &str, option: usize, cx: &mut Context<Self>) {
         let mut result = None;
+        let mut attempt = None;
         if let Some(entry) = self.exercises.get_mut(exercise_id) {
             let completed = entry.exercise.answer_option(option);
             if completed && !entry.result_sent {
                 entry.result_sent = true;
                 result = Some(entry.exercise.result());
+            } else if entry.exercise.status() == ExerciseStatus::Pending
+                && entry.exercise.mistakes().len() > entry.last_attempt_mistakes
+            {
+                entry.last_attempt_mistakes = entry.exercise.mistakes().len();
+                attempt = Some(entry.exercise.result());
             }
         }
         if let Some(result) = result {
             self.runtime
                 .send_student(StudentEvent::ExerciseResult { result });
+        } else if let Some(result) = attempt {
+            self.runtime
+                .send_student(StudentEvent::ExerciseAttempt { result });
         }
         cx.notify();
     }
@@ -1148,6 +1184,12 @@ impl TeacherWorkspace {
     pub fn sim_scroll_lesson_top(&mut self, cx: &mut Context<Self>) {
         self.lesson_scroll
             .set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    pub fn sim_scroll_lesson_y(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.lesson_scroll
+            .set_offset(gpui_kit::point(px(0.0), px(-y)));
         cx.notify();
     }
 
@@ -2189,6 +2231,17 @@ impl TeacherWorkspace {
                     .into_any_element(),
             );
         }
+        rows.push(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(format!(
+                    "Fast grading feedback uses {} via OpenCode Go System One (set THEORYBOX_TEACHER_DECISION_MODEL=off to disable).",
+                    crate::teacher::decision::configured_decision_model()
+                        .unwrap_or_else(|| "disabled".into())
+                ))
+                .into_any_element(),
+        );
         // ---- Lesson history ----
         rows.push(
             div()
@@ -2653,7 +2706,7 @@ impl TeacherWorkspace {
                     .border_1()
                     .border_color(rgb(theme::BORDER))
                     .when_some(
-                        title.as_ref().map(|t| surface.resolve_string(t)),
+                        title.as_ref().map(|t| resolve_pretty(surface, t)),
                         |this, title| this.child(crate::exercise::section_label(title)),
                     )
                     .children(children.iter().map(|child| {
@@ -2668,7 +2721,7 @@ impl TeacherWorkspace {
                 .my_1()
                 .into_any_element(),
             Heading { text, level } => {
-                let value = surface.resolve_string(text);
+                let value = resolve_pretty(surface, text);
                 let size = match level.unwrap_or(2) {
                     1 => 28.0,
                     2 => 22.0,
@@ -2683,7 +2736,7 @@ impl TeacherWorkspace {
                     .into_any_element()
             }
             Text { text, muted } => {
-                let value = surface.resolve_string(text);
+                let value = resolve_pretty(surface, text);
                 let color = if muted.unwrap_or(false) {
                     theme::TEXT_MUTED
                 } else {
@@ -2699,8 +2752,8 @@ impl TeacherWorkspace {
             Callout { tone, title, text } => {
                 let (bg, border, text_color, icon) =
                     tone_palette(tone.as_deref().unwrap_or("info"));
-                let value = surface.resolve_string(text);
-                let title = title.as_ref().map(|t| surface.resolve_string(t));
+                let value = resolve_pretty(surface, text);
+                let title = title.as_ref().map(|t| resolve_pretty(surface, t));
                 div()
                     .flex()
                     .flex_row()
@@ -2757,8 +2810,8 @@ impl TeacherWorkspace {
             } => {
                 let (bg, border, text_color, icon) =
                     tone_palette(tone.as_deref().unwrap_or("info"));
-                let title = title.as_ref().map(|t| surface.resolve_string(t));
-                let message = surface.resolve_string(message);
+                let title = title.as_ref().map(|t| resolve_pretty(surface, t));
+                let message = resolve_pretty(surface, message);
                 div()
                     .flex()
                     .flex_row()
@@ -2813,7 +2866,7 @@ impl TeacherWorkspace {
                 primary,
                 disabled,
             } => {
-                let label = surface.resolve_string(label);
+                let label = resolve_pretty(surface, label);
                 let is_primary = primary.unwrap_or(false);
                 let disabled = disabled
                     .as_ref()
@@ -2860,7 +2913,7 @@ impl TeacherWorkspace {
                     .as_ref()
                     .map(|s| surface.resolve_string(s))
                     .unwrap_or_default();
-                let label = label.as_ref().map(|l| surface.resolve_string(l));
+                let label = label.as_ref().map(|l| resolve_pretty(surface, l));
                 let entity = entity.clone();
                 let surface_id = surface_id.to_string();
                 let component_id = component.id.clone();
@@ -2880,6 +2933,7 @@ impl TeacherWorkspace {
                     })
                     .child(div().flex().flex_row().flex_wrap().gap_2().children(
                         options.iter().enumerate().map(|(index, option)| {
+                            let pretty_option = theory::pretty_accidentals(option);
                             let chosen = *option == selected_value;
                             let entity = entity.clone();
                             let surface_id = surface_id.clone();
@@ -2937,7 +2991,7 @@ impl TeacherWorkspace {
                                         );
                                     });
                                 })
-                                .child(option.clone())
+                                .child(pretty_option)
                         }),
                     ))
                     .into_any_element()
@@ -2953,12 +3007,12 @@ impl TeacherWorkspace {
                     .surface_text_inputs
                     .get(&component.id)
                     .cloned()
-                    .or_else(|| value.as_ref().map(|v| surface.resolve_string(v)))
+                    .or_else(|| value.as_ref().map(|v| resolve_pretty(surface, v)))
                     .unwrap_or_default();
-                let label = label.as_ref().map(|l| surface.resolve_string(l));
+                let label = label.as_ref().map(|l| resolve_pretty(surface, l));
                 let placeholder = placeholder
                     .as_ref()
-                    .map(|p| surface.resolve_string(p))
+                    .map(|p| resolve_pretty(surface, p))
                     .unwrap_or_else(|| "Type…".into());
                 let focused = self
                     .surface_input_focus
@@ -3045,7 +3099,7 @@ impl TeacherWorkspace {
                 let fraction = surface.resolve_number(value).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
                 let label = label
                     .as_ref()
-                    .map(|l| surface.resolve_string(l))
+                    .map(|l| resolve_pretty(surface, l))
                     .unwrap_or_else(|| "Progress".into());
                 div()
                     .flex()
@@ -3091,7 +3145,7 @@ impl TeacherWorkspace {
                     .and_then(|id| self.exercises.get(id))
                     .map(|entry| entry.exercise.held().to_vec())
                     .unwrap_or_else(|| self.local_piano_held.clone());
-                let label = label.as_ref().map(|l| surface.resolve_string(l));
+                let label = label.as_ref().map(|l| resolve_pretty(surface, l));
                 let spell = |pc: u8| -> String { Key::major(0).spell_pc(pc).to_string() };
                 let state = PianoState {
                     held: &held_owned,
@@ -3133,85 +3187,239 @@ impl TeacherWorkspace {
                 notes,
                 chords,
                 scale,
+                key,
+                mode,
+                time_signature,
             } => {
-                let title = title.as_ref().map(|t| surface.resolve_string(t));
-                let body: AnyElement = if let Some(scale) = scale {
+                let title_value = title.as_ref().map(|t| resolve_pretty(surface, t));
+                let explicit_mode = mode.as_deref().unwrap_or("major");
+                let (body, blocks, _fifths, context_label, default_title): (
+                    AnyElement,
+                    Vec<Vec<u8>>,
+                    i8,
+                    String,
+                    &'static str,
+                ) = if let Some(scale) = scale {
                     if let (Some(root_pc), Some(si)) = (
                         music::tonic_pc(&scale.root).or_else(|| music::note_pc(&scale.root)),
                         music::scale_index(&scale.scale),
                     ) {
-                        let names = theory::scale_note_names(root_pc, &theory::SCALES[si]);
+                        let scale_obj = &theory::SCALES[si];
+                        let names = theory::scale_note_names(root_pc, scale_obj);
                         let pitches = staff::voice_scale(&names);
                         let staff_notes: Vec<StaffScaleNote> = pitches
-                            .into_iter()
+                            .iter()
                             .map(|pitch| StaffScaleNote {
                                 name: pitch.name.clone(),
-                                pitch,
+                                pitch: pitch.clone(),
                                 state: NoteState::Current,
                             })
                             .collect();
-                        staff::render_scale_staff(&staff_notes).into_any_element()
+                        let fifths = theory::scale_signature_fifths(root_pc, scale_obj);
+                        let root_name = theory::scale_root_name(root_pc, scale_obj);
+                        let context_label = format!(
+                            "{} {} · {}",
+                            theory::pretty_accidentals(&root_name),
+                            scale_obj.name,
+                            signature_summary(fifths)
+                        );
+                        let blocks: Vec<Vec<u8>> = pitches
+                            .iter()
+                            .filter_map(|pitch| {
+                                music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                            })
+                            .map(|midi| vec![midi])
+                            .collect();
+                        (
+                            staff::render_note_staff_body(
+                                &staff_notes,
+                                fifths,
+                                time_signature.as_deref(),
+                                true,
+                            ),
+                            blocks,
+                            fifths,
+                            context_label,
+                            "SCALE ON THE STAVE",
+                        )
                     } else {
-                        div().into_any_element()
+                        (
+                            div().into_any_element(),
+                            Vec::new(),
+                            0,
+                            String::new(),
+                            "SCALE ON THE STAVE",
+                        )
                     }
                 } else if !chords.is_empty() {
-                    let bars: Vec<StaffChord> = chords
-                        .iter()
-                        .filter_map(|spec| {
-                            let q = music::quality_index(&spec.quality)?;
-                            let (pcs, names, name) = music::chord_info(&spec.root, q)?;
-                            let chord = Chord {
-                                roman: spec.label.clone().unwrap_or_else(|| "Chord".into()),
-                                name,
-                                pcs,
-                                note_names: names,
-                            };
-                            Some(StaffChord {
-                                roman: spec.label.clone().unwrap_or_else(|| "Chord".into()),
-                                name: chord.name.clone(),
-                                note_names: chord.note_names.clone(),
-                                pitches: staff::voice_chord(&chord),
-                                state: NoteState::Todo,
-                            })
-                        })
-                        .collect();
+                    let mut bars: Vec<StaffChord> = Vec::new();
+                    let mut chord_pairs: Vec<(String, usize)> = Vec::new();
+                    for spec in chords {
+                        let Some(q) = music::quality_index(&spec.quality) else {
+                            continue;
+                        };
+                        let Some((pcs, names, name)) = music::chord_info(&spec.root, q) else {
+                            continue;
+                        };
+                        chord_pairs.push((spec.root.clone(), q));
+                        let chord = Chord {
+                            roman: spec.label.clone().unwrap_or_else(|| "Chord".into()),
+                            name,
+                            pcs,
+                            note_names: names,
+                        };
+                        let pitches = staff::voice_chord(&chord);
+                        bars.push(StaffChord {
+                            roman: chord.roman,
+                            name: chord.name,
+                            note_names: chord.note_names,
+                            pitches,
+                            state: NoteState::Todo,
+                        });
+                    }
                     if bars.is_empty() {
-                        div().into_any_element()
+                        (
+                            div().into_any_element(),
+                            Vec::new(),
+                            0,
+                            String::new(),
+                            "CHORD PROGRESSION ON THE STAVE",
+                        )
                     } else {
-                        staff::render_progression_staff(&bars).into_any_element()
+                        let fifths = if let Some(key) = key {
+                            music::key_signature_fifths(key, explicit_mode)
+                                .unwrap_or_else(|| music::infer_fifths_for_chords(&chord_pairs))
+                        } else {
+                            music::infer_fifths_for_chords(&chord_pairs)
+                        };
+                        let context_label =
+                            staff_context_label(key.as_deref(), Some(explicit_mode), fifths);
+                        let blocks: Vec<Vec<u8>> = bars
+                            .iter()
+                            .map(|bar| {
+                                bar.pitches
+                                    .iter()
+                                    .filter_map(|pitch| {
+                                        music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        (
+                            staff::render_progression_staff_body(
+                                &bars,
+                                fifths,
+                                time_signature.as_deref(),
+                            ),
+                            blocks,
+                            fifths,
+                            context_label,
+                            "CHORD PROGRESSION ON THE STAVE",
+                        )
                     }
                 } else {
-                    let mut rendered = Vec::new();
+                    let mut rendered: Vec<StaffScaleNote> = Vec::new();
                     for note in notes {
                         if let Some((name, octave)) = split_pitched_note(note) {
-                            if let Some(pitch) =
-                                staff::pitch_position(&name, octave).map(|pos| staff::StaffPitch {
-                                    name: name.clone(),
-                                    octave,
-                                    pos,
-                                })
-                            {
+                            if let Some(pos) = staff::pitch_position(&name, octave) {
                                 rendered.push(StaffScaleNote {
-                                    name,
-                                    pitch,
+                                    name: name.clone(),
+                                    pitch: staff::StaffPitch { name, octave, pos },
                                     state: NoteState::Current,
                                 });
                             }
                         }
                     }
                     if rendered.is_empty() {
-                        div().into_any_element()
+                        (
+                            div().into_any_element(),
+                            Vec::new(),
+                            0,
+                            String::new(),
+                            "MELODY ON THE STAVE",
+                        )
                     } else {
-                        staff::render_scale_staff(&rendered).into_any_element()
+                        let blocks: Vec<Vec<u8>> = notes
+                            .iter()
+                            .filter_map(|note| music::note_midi(note))
+                            .map(|midi| vec![midi])
+                            .collect();
+                        let fifths = if let Some(key) = key {
+                            music::key_signature_fifths(key, explicit_mode)
+                                .unwrap_or_else(|| music::infer_major_fifths_for_notes(notes))
+                        } else {
+                            music::infer_major_fifths_for_notes(notes)
+                        };
+                        let context_label =
+                            staff_context_label(key.as_deref(), Some(explicit_mode), fifths);
+                        (
+                            staff::render_note_staff_body(
+                                &rendered,
+                                fifths,
+                                time_signature.as_deref(),
+                                rendered.len() <= 16,
+                            ),
+                            blocks,
+                            fifths,
+                            context_label,
+                            "MELODY ON THE STAVE",
+                        )
                     }
+                };
+                let step_secs = if scale.is_some() {
+                    0.55
+                } else if !chords.is_empty() {
+                    0.85
+                } else {
+                    0.5
+                };
+                let play_button: AnyElement = if blocks.is_empty() {
+                    div().into_any_element()
+                } else {
+                    audio_play_button(
+                        format!("teacher-staff-play-{}", component.id),
+                        "♪ Play",
+                        blocks,
+                        step_secs,
+                    )
                 };
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .when_some(title, |this, title| {
-                        this.child(crate::exercise::section_label(title))
-                    })
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(crate::exercise::section_label(
+                                        title_value.unwrap_or_else(|| default_title.into()),
+                                    ))
+                                    .when(!context_label.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                                .child(context_label),
+                                        )
+                                    }),
+                            )
+                            .child(play_button),
+                    )
                     .child(body)
                     .into_any_element()
             }
@@ -3227,19 +3435,69 @@ impl TeacherWorkspace {
                 let Some((pcs, names, chord_name)) = music::chord_info(root, q) else {
                     return div().into_any_element();
                 };
+                let inv = inversion.unwrap_or(0);
+                let voiced = diagram_chord_midi(root, q, inv);
                 let formula = music::chord_formula(q);
                 let title = title
                     .as_ref()
-                    .map(|t| surface.resolve_string(t))
+                    .map(|t| resolve_pretty(surface, t))
                     .unwrap_or_else(|| "CHORD CONSTRUCTION".into());
-                let inv_text = inversion.map(|inv| {
-                    if inv == 0 {
-                        String::new()
-                    } else {
-                        format!(" · {}", crate::chord_builder::inversion_label(inv))
-                    }
-                });
-                let _ = pcs;
+                let play_button = audio_play_button(
+                    format!("teacher-chord-play-{}", component.id),
+                    "♪ Play chord",
+                    vec![voiced],
+                    1.25,
+                );
+                let tiles: Vec<AnyElement> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let pretty_name = theory::pretty_accidentals(name);
+                        let degree = formula.get(i).copied().unwrap_or("");
+                        let single_midi = 48 + pcs.get(i).copied().unwrap_or(0);
+                        let debug_id = format!("teacher-chord-tone-{}-{i}", component.id);
+                        div()
+                            .id(ElementId::from(format!(
+                                "teacher-chord-tone-{}-{i}",
+                                component.id
+                            )))
+                            .debug_selector(move || debug_id.clone())
+                            .flex_1()
+                            .min_w(px(44.0))
+                            .h(px(76.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                            .active(|s| s.opacity(0.88))
+                            .on_click(move |_, _, _| {
+                                audio::play_note(single_midi);
+                            })
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::ACCENT_BRIGHT))
+                                    .child(pretty_name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(degree.to_string()),
+                            )
+                            .into_any_element()
+                    })
+                    .collect();
+                let inv_label = crate::chord_builder::inversion_label(inv);
                 div()
                     .flex()
                     .flex_col()
@@ -3249,12 +3507,21 @@ impl TeacherWorkspace {
                     .bg(rgb(theme::SURFACE))
                     .border_1()
                     .border_color(rgb(theme::BORDER))
-                    .child(crate::exercise::section_label(title))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .items_baseline()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(crate::exercise::section_label(title))
+                            .child(play_button),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
                             .gap_2()
                             .flex_wrap()
                             .child(
@@ -3262,11 +3529,20 @@ impl TeacherWorkspace {
                                     .text_2xl()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT))
-                                    .child(format!(
-                                        "{}{}",
-                                        chord_name,
-                                        inv_text.unwrap_or_default()
-                                    )),
+                                    .child(theory::pretty_accidentals(&chord_name)),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(1.0))
+                                    .rounded_full()
+                                    .bg(rgb(theme::SURFACE_RAISED))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .text_size(px(9.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(inv_label),
                             )
                             .child(
                                 div()
@@ -3275,35 +3551,20 @@ impl TeacherWorkspace {
                                     .child(formula.join(" · ")),
                             ),
                     )
-                    .child(div().flex().flex_row().flex_wrap().gap_2().children(
-                        names.iter().enumerate().map(|(i, name)| {
-                            let degree = formula.get(i).copied().unwrap_or("");
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .px_3()
-                                .py_2()
-                                .rounded_lg()
-                                .bg(rgb(theme::SURFACE_RAISED))
-                                .border_1()
-                                .border_color(rgb(theme::BORDER))
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::ACCENT_BRIGHT))
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(theme::TEXT_MUTED))
-                                        .child(degree),
-                                )
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap_2()
+                            .children(tiles),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Click a chord tone to hear it on its own."),
+                    )
                     .into_any_element()
             }
             ScaleDiagram { root, scale, title } => {
@@ -3313,11 +3574,398 @@ impl TeacherWorkspace {
                 let Some((root_name, names)) = music::scale_info(root, si) else {
                     return div().into_any_element();
                 };
+                let root_pc = music::tonic_pc(root)
+                    .or_else(|| music::note_pc(root))
+                    .unwrap_or(0);
                 let scale_obj = &theory::SCALES[si];
+                let pitches = staff::voice_scale(&names);
+                let blocks: Vec<Vec<u8>> = pitches
+                    .iter()
+                    .filter_map(|pitch| {
+                        music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                    })
+                    .map(|midi| vec![midi])
+                    .collect();
+                let fifths = theory::scale_signature_fifths(root_pc, scale_obj);
                 let title = title
                     .as_ref()
-                    .map(|t| surface.resolve_string(t))
+                    .map(|t| resolve_pretty(surface, t))
                     .unwrap_or_else(|| "SCALE CONSTRUCTION".into());
+                let play_button = audio_play_button(
+                    format!("teacher-scale-play-{}", component.id),
+                    "♪ Play scale",
+                    blocks,
+                    0.55,
+                );
+                let tiles: Vec<AnyElement> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let pretty_name = theory::pretty_accidentals(name);
+                        let single_midi = pitches
+                            .get(i)
+                            .and_then(|pitch| {
+                                music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                            })
+                            .unwrap_or(60);
+                        let degree_label = if i == 0 {
+                            "root".to_string()
+                        } else {
+                            format!("degree {}", i + 1)
+                        };
+                        let debug_id = format!("teacher-scale-tone-{}-{i}", component.id);
+                        div()
+                            .id(ElementId::from(format!(
+                                "teacher-scale-tone-{}-{i}",
+                                component.id
+                            )))
+                            .debug_selector(move || debug_id.clone())
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h(px(74.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                            .active(|s| s.opacity(0.88))
+                            .on_click(move |_, _, _| {
+                                audio::play_note(single_midi);
+                            })
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::ACCENT_BRIGHT))
+                                    .child(pretty_name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(degree_label),
+                            )
+                            .into_any_element()
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(crate::exercise::section_label(title))
+                            .child(play_button),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(theory::pretty_accidentals(&format!(
+                                        "{root_name} {}",
+                                        scale_obj.name
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!(
+                                        "{} · {}",
+                                        scale_obj.pattern(),
+                                        signature_summary(fifths)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap_2()
+                            .children(tiles),
+                    )
+                    .into_any_element()
+            }
+            Progression {
+                key,
+                mode,
+                progression,
+                progression_index,
+                title,
+            } => {
+                let mode_value = mode.as_deref().unwrap_or("major");
+                let theory_mode = if mode_value == "minor" {
+                    theory::Mode::Minor
+                } else {
+                    theory::Mode::Major
+                };
+                let Some(key_obj) = music::key_from_parts(key, mode_value) else {
+                    return div().into_any_element();
+                };
+                let index = match (progression.as_deref(), *progression_index) {
+                    (None, None) => 0,
+                    (name, idx) => {
+                        music::progression_index(theory_mode, name.unwrap_or(""), idx).unwrap_or(0)
+                    }
+                };
+                let progression_obj = &theory::progressions_for(theory_mode)[index];
+                let chords: Vec<Chord> = progression_obj
+                    .degrees
+                    .iter()
+                    .map(|degree| theory::chord_in_key(&key_obj, *degree))
+                    .collect();
+                let fifths = music::key_signature_fifths(key, mode_value)
+                    .unwrap_or_else(|| theory::key_signature_fifths(key_obj));
+                let all_blocks: Vec<Vec<u8>> = chords
+                    .iter()
+                    .map(|chord| {
+                        staff::voice_chord(chord)
+                            .iter()
+                            .filter_map(|pitch| {
+                                music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let title = title
+                    .as_ref()
+                    .map(|t| resolve_pretty(surface, t))
+                    .unwrap_or_else(|| "CHORD PROGRESSION".into());
+                let play_button = audio_play_button(
+                    format!("teacher-progression-play-{}", component.id),
+                    "♪ Play progression",
+                    all_blocks,
+                    0.9,
+                );
+                let tiles: Vec<AnyElement> = chords
+                    .iter()
+                    .enumerate()
+                    .map(|(i, chord)| {
+                        let blocks_for_click: Vec<u8> = staff::voice_chord(chord)
+                            .iter()
+                            .filter_map(|pitch| {
+                                music::note_midi(&format!("{}{}", pitch.name, pitch.octave))
+                            })
+                            .collect();
+                        let debug_id = format!("teacher-progression-chord-{}-{i}", component.id);
+                        div()
+                            .id(ElementId::from(format!(
+                                "teacher-progression-chord-{}-{i}",
+                                component.id
+                            )))
+                            .debug_selector(move || debug_id.clone())
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_3()
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                            .active(|s| s.opacity(0.88))
+                            .on_click(move |_, _, _| {
+                                audio::play(&[blocks_for_click.clone()], 0.9);
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!("{}", i + 1)),
+                            )
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(theory::pretty_accidentals(&chord.roman)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::ACCENT_BRIGHT))
+                                    .child(theory::pretty_accidentals(&chord.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(theory::pretty_accidentals(
+                                        &chord.note_names.join(" · "),
+                                    )),
+                            )
+                            .into_any_element()
+                    })
+                    .collect();
+                let key_label = theory::pretty_accidentals(&format!("{} {}", key, mode_value));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(crate::exercise::section_label(title))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(theme::TEXT_SECONDARY))
+                                            .child(format!(
+                                                "{} · {} · {}",
+                                                theory::pretty_accidentals(progression_obj.name),
+                                                key_label,
+                                                signature_summary(fifths)
+                                            )),
+                                    ),
+                            )
+                            .child(play_button),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap_2()
+                            .children(tiles),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Click any chord to hear it, or play the whole progression."),
+                    )
+                    .into_any_element()
+            }
+            Timeline { title, events } => {
+                let title = title
+                    .as_ref()
+                    .map(|t| resolve_pretty(surface, t))
+                    .unwrap_or_else(|| "TIMELINE".into());
+                let rows: Vec<AnyElement> = events
+                    .iter()
+                    .enumerate()
+                    .map(|(i, event)| {
+                        let label = resolve_pretty(surface, &event.label);
+                        let event_title = resolve_pretty(surface, &event.title);
+                        let detail = event
+                            .detail
+                            .as_ref()
+                            .map(|detail| resolve_pretty(surface, detail));
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(rgb(theme::ACCENT_SOFT))
+                                    .border_1()
+                                    .border_color(rgb(theme::ACCENT))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::ACCENT_BRIGHT))
+                                    .child(format!("{}", i + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .py(px(1.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(theme::SURFACE_RAISED))
+                                                    .border_1()
+                                                    .border_color(rgb(theme::BORDER))
+                                                    .text_size(px(9.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme::TEXT))
+                                                    .child(event_title),
+                                            ),
+                                    )
+                                    .when_some(detail, |this, detail| {
+                                        this.child(markdown_view(
+                                            format!("teacher-timeline-{surface_id}-{id}-{i}"),
+                                            &detail,
+                                            theme::TEXT_SECONDARY,
+                                            12.5,
+                                        ))
+                                    }),
+                            )
+                            .into_any_element()
+                    })
+                    .collect();
                 div()
                     .flex()
                     .flex_col()
@@ -3330,53 +3978,23 @@ impl TeacherWorkspace {
                     .child(crate::exercise::section_label(title))
                     .child(
                         div()
+                            .relative()
                             .flex()
-                            .flex_row()
-                            .items_baseline()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child(format!("{root_name} {}", scale_obj.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(scale_obj.pattern()),
-                            ),
+                            .flex_col()
+                            .gap_3()
+                            .when(events.len() > 1, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.0))
+                                        .top(px(12.0))
+                                        .bottom(px(12.0))
+                                        .w(px(1.0))
+                                        .bg(rgb(theme::BORDER_STRONG)),
+                                )
+                            })
+                            .children(rows),
                     )
-                    .child(div().flex().flex_row().flex_wrap().gap_2().children(
-                        names.iter().enumerate().map(|(i, name)| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .px_3()
-                                .py_2()
-                                .rounded_lg()
-                                .bg(rgb(theme::SURFACE_RAISED))
-                                .border_1()
-                                .border_color(rgb(theme::BORDER))
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme::ACCENT_BRIGHT))
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(theme::TEXT_MUTED))
-                                        .child(format!("degree {}", i + 1)),
-                                )
-                        }),
-                    ))
                     .into_any_element()
             }
             CircleOfFifths {
@@ -3406,6 +4024,7 @@ impl TeacherWorkspace {
                 let component_id = component.id.clone();
                 let action = action.clone();
                 let mode_for_cb = mode_value.clone();
+                let center_key = theory::pretty_accidentals(&key.name());
                 let widget = circle::render_circle_with(
                     cx,
                     selected_pc,
@@ -3420,7 +4039,7 @@ impl TeacherWorkspace {
                             cx,
                         );
                     },
-                    &key.name(),
+                    &center_key,
                     &mode_value.to_uppercase(),
                 );
                 div()
@@ -3444,7 +4063,10 @@ impl TeacherWorkspace {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(theme::TEXT_SECONDARY))
-                                    .child(format!("{} · click a key", key.label())),
+                                    .child(theory::pretty_accidentals(&format!(
+                                        "{} · click a key",
+                                        key.label()
+                                    ))),
                             ),
                     )
                     .into_any_element()
@@ -3492,14 +4114,16 @@ impl TeacherWorkspace {
                                     .text_2xl()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::TEXT))
-                                    .child(current.name()),
+                                    .child(theory::pretty_accidentals(&current.name())),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(theme::ACCENT_BRIGHT))
-                                    .child(current.note_names().join(" · ")),
+                                    .child(theory::pretty_accidentals(
+                                        &current.note_names().join(" · "),
+                                    )),
                             ),
                     )
                     .child(div().flex().flex_row().gap_2().children(
@@ -3581,7 +4205,7 @@ impl TeacherWorkspace {
                                         .text_lg()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme::TEXT))
-                                        .child(next.name()),
+                                        .child(theory::pretty_accidentals(&next.name())),
                                 )
                         }),
                     ))
@@ -3612,7 +4236,7 @@ impl TeacherWorkspace {
             } => {
                 let label = label
                     .as_ref()
-                    .map(|l| surface.resolve_string(l))
+                    .map(|l| resolve_pretty(surface, l))
                     .unwrap_or_else(|| "PLAYBACK".into());
                 let blocks = music::parse_note_blocks(notes, chords).unwrap_or_default();
                 let step = step_ms.unwrap_or(700) as f32 / 1000.0;
@@ -3679,9 +4303,9 @@ impl TeacherWorkspace {
         let Some(entry) = self.exercises.get(exercise_id) else {
             return div().into_any_element();
         };
-        let title = entry.exercise.title();
-        let feedback = entry.exercise.feedback().to_string();
-        let hint = entry.exercise.live_hint();
+        let title = theory::pretty_accidentals(&entry.exercise.title());
+        let feedback = theory::pretty_accidentals(entry.exercise.feedback());
+        let hint = theory::pretty_accidentals(&entry.exercise.live_hint());
         let status = entry.exercise.status();
         let attempts = entry.exercise.attempts();
         let mistakes = entry.exercise.mistakes().to_vec();
@@ -3692,7 +4316,12 @@ impl TeacherWorkspace {
         let is_ear = ear_options.is_some();
         let ear_correct = entry.exercise.ear_correct_option();
         let demo = entry.exercise.demo_audio();
-        let prompt = entry.exercise.spec().prompt().map(str::to_string);
+        let prompt = entry
+            .exercise
+            .spec()
+            .prompt()
+            .map(theory::pretty_accidentals);
+        let quick_feedback = entry.quick_feedback.clone();
         let is_active = self.active_exercise.as_deref() == Some(exercise_id);
         let _ = (component_id, surface_id);
         let entity = cx.entity();
@@ -3840,6 +4469,9 @@ impl TeacherWorkspace {
             feedback_box.into_any_element(),
             stats.into_any_element(),
         ];
+        if let Some(quick) = quick_feedback {
+            children.push(render_quick_feedback(&quick));
+        }
 
         if !mistakes.is_empty() && status == ExerciseStatus::Completed {
             let recent = mistakes.last().cloned();
@@ -3911,7 +4543,7 @@ impl TeacherWorkspace {
                             let id = id_for_click.clone();
                             entity.update(cx, |this, cx| this.answer_ear(&id, index, cx));
                         })
-                        .child(option.clone())
+                        .child(theory::pretty_accidentals(option))
                         .into_any_element(),
                 );
             }
@@ -4088,6 +4720,79 @@ impl gpui_kit::Render for TeacherWorkspace {
 // Component helpers
 // ---------------------------------------------------------------------------
 
+fn resolve_pretty(surface: &Surface, value: &DynamicString) -> String {
+    theory::pretty_accidentals(&surface.resolve_string(value))
+}
+
+fn signature_summary(fifths: i8) -> String {
+    match fifths {
+        0 => "no sharps/flats".to_string(),
+        n if n > 0 => format!("{} sharp{}", n, if n == 1 { "" } else { "s" }),
+        n => format!("{} flat{}", -n, if n == -1 { "" } else { "s" }),
+    }
+}
+
+fn staff_context_label(key: Option<&str>, mode: Option<&str>, fifths: i8) -> String {
+    match key {
+        Some(key) => format!(
+            "{} {} · {}",
+            theory::pretty_accidentals(key),
+            mode.unwrap_or("major"),
+            signature_summary(fifths)
+        ),
+        None => format!("{} · inferred key", signature_summary(fifths)),
+    }
+}
+
+fn diagram_chord_midi(root: &str, quality: usize, inversion: usize) -> Vec<u8> {
+    let root_pc = music::tonic_pc(root)
+        .or_else(|| music::note_pc(root))
+        .unwrap_or(0);
+    crate::chord_builder::voiced_midi(
+        root_pc,
+        crate::chord_builder::QUALITIES
+            .get(quality)
+            .map(|q| q.intervals)
+            .unwrap_or(&[0, 4, 7]),
+        inversion,
+    )
+}
+
+fn audio_play_button(
+    id: String,
+    label: impl Into<SharedString>,
+    blocks: Vec<Vec<u8>>,
+    step_secs: f32,
+) -> AnyElement {
+    let debug_id = id.clone();
+    div()
+        .id(ElementId::from(id))
+        .debug_selector(move || debug_id.clone())
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .px_3()
+        .py(px(6.0))
+        .rounded_lg()
+        .bg(rgb(theme::ACCENT_SOFT))
+        .border_1()
+        .border_color(rgb(theme::ACCENT))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0x33426f)))
+        .active(|s| s.opacity(0.88))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme::ACCENT_BRIGHT))
+        .on_click(move |_, _, _| {
+            audio::play(&blocks, step_secs);
+        })
+        .child(label.into())
+        .into_any_element()
+}
+
 fn spec_from_component(component: &Component) -> Option<ExerciseSpec> {
     use ComponentSpec::*;
     match &component.kind {
@@ -4197,7 +4902,7 @@ fn markdown_view(id: impl Into<ElementId>, text: &str, color: u32, size: f32) ->
     if text.trim().is_empty() {
         return div().into_any_element();
     }
-    MarkdownView::markdown(id, SharedString::from(text.to_string()))
+    MarkdownView::markdown(id, SharedString::from(theory::pretty_accidentals(text)))
         .text_size(px(size))
         .text_color(rgb(color))
         .w_full()
@@ -4339,6 +5044,119 @@ fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) 
                 .text_size(px(11.0))
                 .text_color(rgb(theme::TEXT_SECONDARY))
                 .child(subtitle),
+        )
+        .into_any_element()
+}
+
+fn render_quick_feedback(feedback: &QuickFeedback) -> AnyElement {
+    let (bg, border, accent, icon) = match feedback.tone {
+        FeedbackTone::Success => (
+            theme::SUCCESS_DIM,
+            theme::SUCCESS_BORDER,
+            theme::SUCCESS_BRIGHT,
+            "✓",
+        ),
+        FeedbackTone::Tip => (theme::ACCENT_DIM, theme::ACCENT, theme::ACCENT_BRIGHT, "⚡"),
+        FeedbackTone::Warning => (theme::DANGER_DIM, 0x5a2a2c, theme::WARNING, "!"),
+        FeedbackTone::Info => (
+            theme::SURFACE_RAISED,
+            theme::BORDER,
+            theme::TEXT_SECONDARY,
+            "i",
+        ),
+    };
+    let mut meta = vec![
+        feedback.model.clone(),
+        format!("{} ms", feedback.latency_ms),
+    ];
+    if let Some(confidence) = feedback.confidence {
+        meta.push(format!(
+            "{}% confidence",
+            (confidence * 100.0).round() as u32
+        ));
+    }
+    div()
+        .id(format!("teacher-quick-feedback-{}", feedback.exercise_id))
+        .debug_selector({
+            let id = feedback.exercise_id.clone();
+            move || format!("teacher-quick-feedback-{id}")
+        })
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .child(
+            div()
+                .w(px(24.0))
+                .h(px(24.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(border))
+                .text_size(px(12.0))
+                .text_color(rgb(theme::TEXT))
+                .child(icon),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(accent))
+                                .child("FAST FEEDBACK"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(meta.join(" · ")),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(rgb(theme::SURFACE))
+                                .border_1()
+                                .border_color(rgb(border))
+                                .text_size(px(9.0))
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format!("Next: {}", feedback.next_action.label())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT))
+                        .child(feedback.title.clone()),
+                )
+                .child(markdown_view(
+                    format!("teacher-quick-feedback-md-{}", feedback.exercise_id),
+                    &feedback.message,
+                    theme::TEXT_SECONDARY,
+                    12.0,
+                )),
         )
         .into_any_element()
 }
@@ -4529,4 +5347,32 @@ fn split_pitched_note(note: &str) -> Option<(String, u8)> {
     }
     let octave: u8 = octave.parse().ok()?;
     Some((pitch.to_string(), octave))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chord_diagram_playback_uses_voiced_inversion() {
+        let q = music::quality_index("maj7").unwrap();
+        assert_eq!(diagram_chord_midi("C", q, 0), vec![48, 52, 55, 59]);
+        assert_eq!(diagram_chord_midi("C", q, 1), vec![52, 55, 59, 60]);
+    }
+
+    #[test]
+    fn staff_context_reports_flat_and_sharp_signatures_with_glyphs() {
+        assert_eq!(signature_summary(0), "no sharps/flats");
+        assert_eq!(signature_summary(-2), "2 flats");
+        assert_eq!(signature_summary(1), "1 sharp");
+        assert_eq!(signature_summary(5), "5 sharps");
+        assert_eq!(
+            staff_context_label(Some("Bb"), Some("major"), -2),
+            "B♭ major · 2 flats"
+        );
+        assert_eq!(
+            staff_context_label(Some("F#"), Some("minor"), 3),
+            "F♯ minor · 3 sharps"
+        );
+    }
 }

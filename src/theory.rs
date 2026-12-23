@@ -19,6 +19,70 @@ fn spelling_for(tonic: u8) -> &'static [&'static str] {
     }
 }
 
+/// Render note/key accidentals as proper music glyphs (`♯`/`♭`) instead of
+/// ASCII `#`/`b`. Only note-like tokens (an uppercase A–G followed by an
+/// accidental and optional chord/scale suffix) are converted, so normal prose
+/// and Markdown syntax remain untouched.
+pub fn pretty_accidentals(text: &str) -> String {
+    const SUFFIXES: &[&str] = &[
+        "maj", "min", "dim", "aug", "sus", "add", "alt", "lyd", "dor", "phr", "mix", "loc", "m",
+        "M", "ø", "°", "Δ",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let is_note_letter = matches!(c, 'A'..='G') && (i == 0 || !chars[i - 1].is_alphanumeric());
+        let mut consumed = 0usize;
+        let mut converted: Option<&'static str> = None;
+        let mut accidental_len = 0usize;
+        if is_note_letter && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next == '#' {
+                if chars.get(i + 2) == Some(&'#') {
+                    converted = Some("♯♯");
+                    accidental_len = 2;
+                } else {
+                    converted = Some("♯");
+                    accidental_len = 1;
+                }
+            } else if next == 'b' {
+                if chars.get(i + 2) == Some(&'b') {
+                    converted = Some("♭♭");
+                    accidental_len = 2;
+                } else {
+                    converted = Some("♭");
+                    accidental_len = 1;
+                }
+            }
+        }
+        if let Some(glyph) = converted {
+            let after = i + 1 + accidental_len;
+            let suffix_ok = match chars.get(after) {
+                None => true,
+                Some(next) if !next.is_alphabetic() => true,
+                Some(_) => {
+                    let rest: String = chars[after..].iter().take(6).collect();
+                    SUFFIXES.iter().any(|suffix| rest.starts_with(suffix))
+                }
+            };
+            if suffix_ok {
+                out.push(c);
+                out.push_str(glyph);
+                consumed = 1 + accidental_len;
+            }
+        }
+        if consumed > 0 {
+            i += consumed;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Major,
@@ -214,6 +278,154 @@ fn degrees_for(mode: Mode) -> &'static [Degree; 7] {
         Mode::Major => &MAJOR_DEGREES,
         Mode::Minor => &MINOR_DEGREES,
     }
+}
+
+/// Scale-degree intervals for the major scale.
+const MAJOR_INTERVALS: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+/// Parse a spelled tonic name (e.g. `"Bb"`, `"F#"`) into its letter index,
+/// pitch class and accidental alteration, accepting at most double accidentals.
+fn parse_spelled_tonic(name: &str) -> Option<(u8, u8, i8)> {
+    let trimmed = name.trim();
+    let mut chars = trimmed.chars();
+    let letter = match chars.next()? {
+        'C' | 'c' => 0,
+        'D' | 'd' => 1,
+        'E' | 'e' => 2,
+        'F' | 'f' => 3,
+        'G' | 'g' => 4,
+        'A' | 'a' => 5,
+        'B' | 'b' => 6,
+        _ => return None,
+    };
+    let natural = LETTER_PCS[letter as usize] as i32;
+    let mut alteration = 0i32;
+    for c in chars {
+        match c {
+            '#' => alteration += 1,
+            'b' => alteration -= 1,
+            _ => return None,
+        }
+    }
+    if alteration.abs() > 2 {
+        return None;
+    }
+    let pc = (natural + alteration).rem_euclid(12) as u8;
+    Some((letter as u8, pc, alteration as i8))
+}
+
+/// Key-signature count for a major tonic name, preserving flat/sharp spelling
+/// (so `Gb` is six flats while `F#` is six sharps).
+fn major_key_fifths_by_name(name: &str) -> Option<i8> {
+    match name {
+        "Cb" => Some(-7),
+        "Gb" => Some(-6),
+        "Db" => Some(-5),
+        "Ab" => Some(-4),
+        "Eb" => Some(-3),
+        "Bb" => Some(-2),
+        "F" => Some(-1),
+        "C" => Some(0),
+        "G" => Some(1),
+        "D" => Some(2),
+        "A" => Some(3),
+        "E" => Some(4),
+        "B" => Some(5),
+        "F#" => Some(6),
+        "C#" => Some(7),
+        _ => None,
+    }
+}
+
+/// Key-signature count for a spelled tonic and mode (`major` or `minor`),
+/// e.g. `("Bb", "major") -> -2` and `("G#", "minor") -> 5`. Preserves harmonic
+/// spelling (`Gb` vs `F#`) rather than collapsing enharmonic tonics.
+pub fn key_signature_fifths_for_name(tonic: &str, mode: &str) -> Option<i8> {
+    let (letter, mut pc, _) = parse_spelled_tonic(tonic)?;
+    let is_minor = match mode.trim().to_ascii_lowercase().as_str() {
+        "major" | "maj" => false,
+        "minor" | "min" | "m" => true,
+        _ => return None,
+    };
+    let mut major_letter = letter;
+    if is_minor {
+        // Relative major sits a minor third above the tonic (and a third up
+        // letter-wise); spell it from the tonic's letter so direction is kept.
+        major_letter = (letter + 2) % 7;
+        pc = (pc + 3) % 12;
+    }
+    let major_name = spell_letter(major_letter, pc);
+    Some(
+        major_key_fifths_by_name(&major_name)
+            .unwrap_or_else(|| signature_fifths_for_major_tonic(pc)),
+    )
+}
+
+/// Which seven letters are altered by a key signature (`fifths > 0` sharps,
+/// `fifths < 0` flats), expressed as alteration per C..B letter index.
+pub fn key_signature_alterations(fifths: i8) -> [i8; 7] {
+    let mut alterations = [0i8; 7];
+    let count = fifths.clamp(-7, 7).unsigned_abs() as usize;
+    if fifths > 0 {
+        const SHARP_ORDER: [usize; 7] = [3, 0, 4, 1, 5, 2, 6]; // F C G D A E B
+        for &letter in SHARP_ORDER.iter().take(count) {
+            alterations[letter] = 1;
+        }
+    } else if fifths < 0 {
+        const FLAT_ORDER: [usize; 7] = [6, 2, 5, 1, 4, 0, 3]; // B E A D G C F
+        for &letter in FLAT_ORDER.iter().take(count) {
+            alterations[letter] = -1;
+        }
+    }
+    alterations
+}
+
+/// Spelled notes of the major scale for an explicit tonic name (e.g. `"Gb"`),
+/// preserving useful double accidentals for far keys.
+pub fn major_scale_from_name(tonic: &str) -> Option<Vec<String>> {
+    let (letter, pc, alteration) = parse_spelled_tonic(tonic)?;
+    let spelled_tonic = {
+        let mut name = String::new();
+        name.push(LETTER_NAMES[letter as usize].chars().next().unwrap());
+        for _ in 0..alteration.abs() {
+            name.push(if alteration > 0 { '#' } else { 'b' });
+        }
+        name
+    };
+    Some(
+        MAJOR_INTERVALS
+            .iter()
+            .enumerate()
+            .map(|(i, interval)| {
+                if i == 0 {
+                    spelled_tonic.clone()
+                } else {
+                    let degree_pc = (pc + *interval) % 12;
+                    let degree_letter = (letter + i as u8) % 7;
+                    spell_letter(degree_letter, degree_pc)
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Key-signature count for a major tonic (`-7..=7`, negative = flats).
+pub fn signature_fifths_for_major_tonic(tonic: u8) -> i8 {
+    const TABLE: [i8; 12] = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
+    TABLE[(tonic % 12) as usize]
+}
+
+/// Key-signature count for a key (minor shares its relative major).
+pub fn key_signature_fifths(key: Key) -> i8 {
+    match key.mode {
+        Mode::Major => signature_fifths_for_major_tonic(key.tonic),
+        Mode::Minor => signature_fifths_for_major_tonic((key.tonic + 3) % 12),
+    }
+}
+
+/// Key-signature count for a scale, using its parent-major spelling key.
+pub fn scale_signature_fifths(root: u8, scale: &Scale) -> i8 {
+    signature_fifths_for_major_tonic((root % 12 + scale.parent_offset) % 12)
 }
 
 /// A chord spelled within a key.
@@ -681,5 +893,57 @@ mod tests {
             .filter(|p| p.degrees.windows(2).any(|w| w == [1, 4]))
             .count();
         assert!(minor_ii_v >= 4);
+    }
+
+    #[test]
+    fn pretty_accidentals_renders_music_glyphs_without_mangling_prose() {
+        assert_eq!(
+            pretty_accidentals("Bb major · F# harmonic minor"),
+            "B♭ major · F♯ harmonic minor"
+        );
+        assert_eq!(
+            pretty_accidentals("Cmaj7 → F#m7b5 → Bbmaj7"),
+            "Cmaj7 → F♯m7b5 → B♭maj7"
+        );
+        assert_eq!(
+            pretty_accidentals("Eb/G and Ebb and F##"),
+            "E♭/G and E♭♭ and F♯♯"
+        );
+        assert_eq!(
+            pretty_accidentals("Absolute basics, a bad habit, # heading"),
+            "Absolute basics, a bad habit, # heading"
+        );
+        assert_eq!(pretty_accidentals("Already B♭ and F♯"), "Already B♭ and F♯");
+    }
+
+    #[test]
+    fn key_signatures_follow_relative_major_and_scale_parents() {
+        assert_eq!(key_signature_fifths(Key::major(0)), 0);
+        assert_eq!(key_signature_fifths(Key::major(10)), -2); // Bb major
+        assert_eq!(key_signature_fifths(Key::major(6)), 6); // F# major
+        assert_eq!(key_signature_fifths(Key::minor(9)), 0); // A minor
+        assert_eq!(key_signature_fifths(Key::minor(2)), -1); // D minor
+        assert_eq!(key_signature_fifths(Key::minor(8)), 5); // G# minor
+        let dorian = SCALES.iter().find(|s| s.name == "Dorian").unwrap();
+        let harmonic = SCALES.iter().find(|s| s.name == "Harmonic Minor").unwrap();
+        assert_eq!(scale_signature_fifths(2, dorian), 0); // D Dorian -> C major
+        assert_eq!(scale_signature_fifths(8, harmonic), 5); // G# harmonic minor -> B major
+    }
+
+    #[test]
+    fn named_key_signatures_keep_enharmonic_spelling_and_alterations() {
+        assert_eq!(key_signature_fifths_for_name("Bb", "major"), Some(-2));
+        assert_eq!(key_signature_fifths_for_name("Gb", "major"), Some(-6));
+        assert_eq!(key_signature_fifths_for_name("F#", "major"), Some(6));
+        assert_eq!(key_signature_fifths_for_name("Ab", "minor"), Some(-7));
+        assert_eq!(key_signature_fifths_for_name("G#", "minor"), Some(5));
+        assert_eq!(key_signature_fifths_for_name("D", "minor"), Some(-1));
+        assert_eq!(key_signature_fifths_for_name("H", "major"), None);
+        assert_eq!(key_signature_alterations(-2), [0, 0, -1, 0, 0, 0, -1]);
+        assert_eq!(key_signature_alterations(2), [1, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(
+            major_scale_from_name("Gb").unwrap(),
+            ["Gb", "Ab", "Bb", "Cb", "Db", "Eb", "F"]
+        );
     }
 }

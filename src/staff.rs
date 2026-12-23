@@ -7,7 +7,7 @@
 use gpui_kit::{div, prelude::*, px, relative, rgb, rgba, AnyElement, FontWeight};
 
 use crate::theme;
-use crate::theory::Chord;
+use crate::theory::{pretty_accidentals, Chord};
 
 /// Register the bundled Bravura SMuFL music engraving font with gpui.
 pub fn load_fonts(cx: &gpui_kit::App) {
@@ -124,47 +124,155 @@ pub struct Accidental {
     pub bottom: f32,
 }
 
-/// Look up the Bravura glyph for a note name's accidental, if any.
-pub fn accidental_info(name: &str) -> Option<Accidental> {
+/// Parse a spelled note name into its diatonic letter index and accidental
+/// alteration (`#` = +1, `b` = -1; double accidentals supported).
+pub fn pitch_spelling(name: &str) -> Option<(u8, i8)> {
     let mut chars = name.chars();
-    chars.next()?;
-    match chars.next()? {
-        '#' => {
-            if chars.next() == Some('#') {
-                Some(Accidental {
-                    glyph: "\u{E263}",
-                    width: 0.988,
-                    top: 0.508,
-                    bottom: -0.5,
-                })
-            } else {
-                Some(Accidental {
-                    glyph: "\u{E262}",
-                    width: 0.996,
-                    top: 1.4,
-                    bottom: -1.392,
-                })
-            }
+    let letter = letter_index(&chars.next()?.to_string())?;
+    let mut alteration = 0i8;
+    for c in chars {
+        match c {
+            '#' => alteration += 1,
+            'b' => alteration -= 1,
+            _ => return None,
         }
-        'b' => {
-            if chars.next() == Some('b') {
-                Some(Accidental {
-                    glyph: "\u{E264}",
-                    width: 1.644,
-                    top: 1.748,
-                    bottom: -0.7,
-                })
-            } else {
-                Some(Accidental {
-                    glyph: "\u{E260}",
-                    width: 0.904,
-                    top: 1.756,
-                    bottom: -0.7,
-                })
-            }
-        }
+    }
+    if alteration.abs() > 2 {
+        return None;
+    }
+    Some((letter, alteration))
+}
+
+const NATURAL: Accidental = Accidental {
+    glyph: "\u{E261}",
+    width: 0.98,
+    top: 1.4,
+    bottom: -1.392,
+};
+const SHARP: Accidental = Accidental {
+    glyph: "\u{E262}",
+    width: 0.996,
+    top: 1.4,
+    bottom: -1.392,
+};
+const DOUBLE_SHARP: Accidental = Accidental {
+    glyph: "\u{E263}",
+    width: 0.988,
+    top: 0.508,
+    bottom: -0.5,
+};
+const FLAT: Accidental = Accidental {
+    glyph: "\u{E260}",
+    width: 0.904,
+    top: 1.756,
+    bottom: -0.7,
+};
+const DOUBLE_FLAT: Accidental = Accidental {
+    glyph: "\u{E264}",
+    width: 1.644,
+    top: 1.748,
+    bottom: -0.7,
+};
+
+/// Look up the Bravura glyph for a note name's explicit accidental, if any.
+pub fn accidental_info(name: &str) -> Option<Accidental> {
+    let (_, alteration) = pitch_spelling(name)?;
+    match alteration {
+        2 => Some(DOUBLE_SHARP),
+        1 => Some(SHARP),
+        -1 => Some(FLAT),
+        -2 => Some(DOUBLE_FLAT),
         _ => None,
     }
+}
+
+/// Key signature state for staff rendering: number of sharps/flats and the
+/// resulting alteration for each diatonic letter (C..B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeySignature {
+    pub fifths: i8,
+    pub alterations: [i8; 7],
+}
+
+impl KeySignature {
+    pub fn from_fifths(fifths: i8) -> Self {
+        let fifths = fifths.clamp(-7, 7);
+        Self {
+            fifths,
+            alterations: crate::theory::key_signature_alterations(fifths),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.fifths.unsigned_abs() as usize
+    }
+
+    /// Width reserved between clef and note content for the key-signature
+    /// glyphs.
+    pub fn width(&self) -> f32 {
+        if self.count() == 0 {
+            0.0
+        } else {
+            let spacing = if self.fifths > 0 { 9.2 } else { 10.4 };
+            7.0 + self.count() as f32 * spacing
+        }
+    }
+
+    /// Accidental that should be printed next to a note in this key, or `None`
+    /// when the key signature already implies the note's pitch.
+    pub fn displayed_accidental(&self, name: &str) -> Option<Accidental> {
+        let (letter, alteration) = pitch_spelling(name)?;
+        let key_alteration = self.alterations[letter as usize];
+        if alteration == key_alteration {
+            return None;
+        }
+        // A natural in a key that alters that letter cancels the signature.
+        if alteration == 0 && key_alteration != 0 {
+            return Some(NATURAL);
+        }
+        let delta = alteration - key_alteration;
+        match delta {
+            2 => Some(DOUBLE_SHARP),
+            1 => Some(SHARP),
+            -1 => Some(FLAT),
+            -2 => Some(DOUBLE_FLAT),
+            _ => accidental_info(name),
+        }
+    }
+}
+
+fn render_key_signature(key: KeySignature) -> (f32, Vec<AnyElement>) {
+    let count = key.count();
+    if count == 0 {
+        return (0.0, Vec::new());
+    }
+    // Standard treble-clef positions for the sharp and flat orders.
+    const SHARP_POSITIONS: [i32; 7] = [8, 5, 9, 6, 3, 7, 4];
+    const FLAT_POSITIONS: [i32; 7] = [4, 7, 3, 6, 2, 5, 1];
+    let (glyph, positions, spacing) = if key.fifths > 0 {
+        (SHARP.glyph, SHARP_POSITIONS, 9.2)
+    } else {
+        (FLAT.glyph, FLAT_POSITIONS, 10.4)
+    };
+    let glyphs = positions
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(i, pos)| {
+            div()
+                .absolute()
+                .left(px(CLEF_WIDTH + 4.0 + i as f32 * spacing))
+                .top(px(position_y(*pos) - BRAVURA_BASELINE))
+                .child(music_glyph(glyph, theme::TEXT_SECONDARY))
+                .into_any()
+        })
+        .collect();
+    (count as f32 * spacing + 6.0, glyphs)
+}
+
+/// Lay out and render key signature glyphs at the start of a staff.
+fn key_signature_layer(key: KeySignature) -> Vec<AnyElement> {
+    render_key_signature(key).1
 }
 
 fn music_glyph(glyph: &'static str, color: u32) -> impl IntoElement {
@@ -292,6 +400,7 @@ fn render_pitch(
     stem_up: Option<bool>,
     halo: bool,
     accidental_left: Option<f32>,
+    key: KeySignature,
 ) -> AnyElement {
     let color = state.note_color();
     let label_color = state.label_color();
@@ -346,7 +455,7 @@ fn render_pitch(
         }
     }
 
-    if let Some(info) = accidental_info(&pitch.name) {
+    if let Some(info) = key.displayed_accidental(&pitch.name) {
         let left =
             accidental_left.unwrap_or_else(|| -NOTEHEAD_HALF_WIDTH - 2.0 - info.width * LINE_GAP);
         children.push(
@@ -398,13 +507,13 @@ fn render_pitch(
 
 /// Lay out and render one bar's chord notes, staggering accidentals into
 /// separate columns when their glyphs would collide vertically.
-fn render_chord_pitches(bar: &StaffChord, x_ratio: f32) -> Vec<AnyElement> {
+fn render_chord_pitches(bar: &StaffChord, x_ratio: f32, key: KeySignature) -> Vec<AnyElement> {
     let mut order: Vec<(usize, f32, f32)> = bar
         .pitches
         .iter()
         .enumerate()
         .filter_map(|(i, pitch)| {
-            let info = accidental_info(&pitch.name)?;
+            let info = key.displayed_accidental(&pitch.name)?;
             let y = position_y(pitch.pos);
             Some((i, y - info.top * LINE_GAP, y - info.bottom * LINE_GAP))
         })
@@ -433,7 +542,7 @@ fn render_chord_pitches(bar: &StaffChord, x_ratio: f32) -> Vec<AnyElement> {
 
     let mut column_widths: Vec<f32> = vec![0.0; columns.len()];
     for (i, pitch) in bar.pitches.iter().enumerate() {
-        if let (Some(col), Some(info)) = (column_of[i], accidental_info(&pitch.name)) {
+        if let (Some(col), Some(info)) = (column_of[i], key.displayed_accidental(&pitch.name)) {
             column_widths[col] = column_widths[col].max(info.width * LINE_GAP);
         }
     }
@@ -443,18 +552,65 @@ fn render_chord_pitches(bar: &StaffChord, x_ratio: f32) -> Vec<AnyElement> {
         .enumerate()
         .map(|(i, pitch)| {
             let accidental_left = column_of[i].map(|col| {
-                let info = accidental_info(&pitch.name).unwrap();
+                let info = key.displayed_accidental(&pitch.name).unwrap();
                 let prior: f32 = column_widths.iter().take(col).map(|w| w + 2.0).sum();
                 -NOTEHEAD_HALF_WIDTH - 2.0 - prior - info.width * LINE_GAP
             });
-            render_pitch(pitch, x_ratio, bar.state, None, false, accidental_left)
+            render_pitch(pitch, x_ratio, bar.state, None, false, accidental_left, key)
         })
         .collect()
 }
 
-/// Render a full progression as stacked chords on a treble staff, one chord
-/// per bar, with chord symbols above and note names below.
-pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
+fn staff_prefix(key: KeySignature, time_signature: Option<&str>) -> (f32, Vec<AnyElement>) {
+    let mut layers = key_signature_layer(key);
+    let mut content_left = CLEF_WIDTH + key.width() + 2.0;
+    if let Some(sig) = time_signature {
+        let (numerator, denominator) = sig.split_once('/').unwrap_or((sig, "4"));
+        let ts_left = CLEF_WIDTH + key.width() + 2.0;
+        layers.push(
+            div()
+                .absolute()
+                .left(px(ts_left))
+                .top(px(STAFF_TOP))
+                .w(px(23.0))
+                .h(px(4.0 * LINE_GAP))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(numerator.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(denominator.to_string()),
+                )
+                .into_any(),
+        );
+        content_left += 25.0;
+    }
+    (content_left, layers)
+}
+
+/// Render the staff body for chord bars (without an outer card), including key
+/// signature glyphs and note names. Used by both the shared progression staff
+/// and Teacher `Staff` components.
+pub fn render_progression_staff_body(
+    bars: &[StaffChord],
+    fifths: i8,
+    time_signature: Option<&str>,
+) -> AnyElement {
+    let key = KeySignature::from_fifths(fifths);
+    let (content_left, prefix) = staff_prefix(key, time_signature);
     let bar_count = bars.len().max(1);
     let note_ratio = if bar_count == 1 { 0.5 } else { 0.44 };
 
@@ -463,7 +619,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
         .enumerate()
         .map(|(i, bar)| {
             let is_last = i + 1 == bar_count;
-            let notes: Vec<AnyElement> = render_chord_pitches(bar, note_ratio);
+            let notes: Vec<AnyElement> = render_chord_pitches(bar, note_ratio, key);
             let chord_stem: Option<AnyElement> = if bar.pitches.is_empty() {
                 None
             } else {
@@ -541,7 +697,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(bar.state.label_color()))
-                        .child(format!("{} · {}", bar.roman, bar.name)),
+                        .child(pretty_accidentals(&format!("{} · {}", bar.roman, bar.name))),
                 )
                 .into_any()
         })
@@ -553,10 +709,11 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
         .h(px(STAFF_H))
         .children(staff_lines())
         .child(clef())
+        .children(prefix)
         .child(
             div()
                 .absolute()
-                .left(px(CLEF_WIDTH))
+                .left(px(content_left))
                 .right(px(0.0))
                 .top(px(0.0))
                 .h(px(STAFF_H))
@@ -568,7 +725,7 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
     let note_names = div()
         .flex()
         .flex_row()
-        .pl(px(CLEF_WIDTH))
+        .pl(px(content_left))
         .children(bars.iter().map(|bar| {
             div()
                 .flex_1()
@@ -580,9 +737,19 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
                     NoteState::Done => theme::SUCCESS_BRIGHT,
                     NoteState::Todo => theme::TEXT_MUTED,
                 }))
-                .child(bar.note_names.join(" · "))
+                .child(pretty_accidentals(&bar.note_names.join(" · ")))
         }));
 
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(staff)
+        .child(note_names)
+        .into_any_element()
+}
+
+fn render_progression_card(body: AnyElement) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -592,13 +759,37 @@ pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
         .bg(rgb(theme::SURFACE))
         .border_1()
         .border_color(rgb(theme::BORDER))
-        .child(staff)
-        .child(note_names)
+        .child(body)
 }
 
-/// Render an ascending scale (seven notes + octave root) on a treble staff.
-pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
+/// Render a full progression as stacked chords on a treble staff, one chord
+/// per bar, with chord symbols above and note names below.
+pub fn render_progression_staff(bars: &[StaffChord]) -> impl IntoElement {
+    render_progression_card(render_progression_staff_body(bars, 0, None))
+}
+
+/// Progression staff with explicit key-signature glyphs.
+#[allow(dead_code)]
+pub fn render_progression_staff_keyed(
+    bars: &[StaffChord],
+    fifths: i8,
+    time_signature: Option<&str>,
+) -> impl IntoElement {
+    render_progression_card(render_progression_staff_body(bars, fifths, time_signature))
+}
+
+/// Render a melody/scale note staff body (without an outer card), with key
+/// signature glyphs, optional time signature and optional note-name labels.
+pub fn render_note_staff_body(
+    notes: &[StaffScaleNote],
+    fifths: i8,
+    time_signature: Option<&str>,
+    show_labels: bool,
+) -> AnyElement {
+    let key = KeySignature::from_fifths(fifths);
+    let (content_left, prefix) = staff_prefix(key, time_signature);
     let count = notes.len().max(1);
+    let labels_visible = show_labels && notes.len() <= 16;
 
     let rendered_notes: Vec<AnyElement> = notes
         .iter()
@@ -606,35 +797,39 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
         .map(|(i, note)| {
             let x = (i as f32 + 0.5) / count as f32;
             let stem_up = note.pitch.pos < MIDDLE_LINE_POS;
-            render_pitch(&note.pitch, x, note.state, Some(stem_up), true, None)
+            render_pitch(&note.pitch, x, note.state, Some(stem_up), true, None, key)
         })
         .collect();
 
-    let labels: Vec<AnyElement> = notes
-        .iter()
-        .enumerate()
-        .map(|(i, note)| {
-            let x = (i as f32 + 0.5) / count as f32;
-            let color = match note.state {
-                NoteState::Current => theme::ACCENT_BRIGHT,
-                NoteState::Done => theme::SUCCESS_BRIGHT,
-                NoteState::Todo => theme::TEXT_MUTED,
-            };
-            div()
-                .absolute()
-                .left(relative(x))
-                .top(px(104.0))
-                .w(px(44.0))
-                .ml(px(-22.0))
-                .flex()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(color))
-                .child(note.name.clone())
-                .into_any()
-        })
-        .collect();
+    let labels: Vec<AnyElement> = if labels_visible {
+        notes
+            .iter()
+            .enumerate()
+            .map(|(i, note)| {
+                let x = (i as f32 + 0.5) / count as f32;
+                let color = match note.state {
+                    NoteState::Current => theme::ACCENT_BRIGHT,
+                    NoteState::Done => theme::SUCCESS_BRIGHT,
+                    NoteState::Todo => theme::TEXT_MUTED,
+                };
+                div()
+                    .absolute()
+                    .left(relative(x))
+                    .top(px(104.0))
+                    .w(px(44.0))
+                    .ml(px(-22.0))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(color))
+                    .child(pretty_accidentals(&note.name))
+                    .into_any()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let staff = div()
         .relative()
@@ -642,10 +837,11 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
         .h(px(SCALE_STAFF_H))
         .children(staff_lines())
         .child(clef())
+        .children(prefix)
         .child(
             div()
                 .absolute()
-                .left(px(CLEF_WIDTH))
+                .left(px(content_left))
                 .right(px(0.0))
                 .top(px(0.0))
                 .h(px(SCALE_STAFF_H))
@@ -662,6 +858,12 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
                 .children(labels),
         );
 
+    staff.into_any_element()
+}
+
+/// Render an ascending scale (seven notes + octave root) on a treble staff,
+/// with explicit key signature glyphs and note names.
+pub fn render_scale_staff_keyed(notes: &[StaffScaleNote], fifths: i8) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -691,7 +893,12 @@ pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
                         .child("Follow the notes left to right, root to octave"),
                 ),
         )
-        .child(staff)
+        .child(render_note_staff_body(notes, fifths, None, true))
+}
+
+/// Render an ascending scale (seven notes + octave root) on a treble staff.
+pub fn render_scale_staff(notes: &[StaffScaleNote]) -> impl IntoElement {
+    render_scale_staff_keyed(notes, 0)
 }
 
 #[cfg(test)]
@@ -790,5 +997,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn key_signatures_suppress_diatonic_accidentals_and_show_chromatic_ones() {
+        let bb = KeySignature::from_fifths(-2);
+        assert_eq!(bb.alterations, [0, 0, -1, 0, 0, 0, -1]);
+        assert!(bb.displayed_accidental("Bb").is_none());
+        assert!(bb.displayed_accidental("Eb").is_none());
+        assert_eq!(bb.displayed_accidental("B").unwrap().glyph, "\u{E261}");
+        assert_eq!(bb.displayed_accidental("E").unwrap().glyph, "\u{E261}");
+        assert_eq!(bb.displayed_accidental("F#").unwrap().glyph, "\u{E262}");
+        assert!(bb.width() > 0.0);
+
+        let d = KeySignature::from_fifths(2);
+        assert!(d.displayed_accidental("F#").is_none());
+        assert!(d.displayed_accidental("C#").is_none());
+        assert_eq!(d.displayed_accidental("F").unwrap().glyph, "\u{E261}");
+        assert_eq!(d.displayed_accidental("G#").unwrap().glyph, "\u{E262}");
+
+        let gb = KeySignature::from_fifths(-6);
+        assert!(gb.displayed_accidental("Gb").is_none());
+        assert!(gb.displayed_accidental("Cb").is_none());
+        assert_eq!(gb.displayed_accidental("C").unwrap().glyph, "\u{E261}");
+        assert_eq!(gb.displayed_accidental("F#").unwrap().glyph, "\u{E262}");
+
+        let c = KeySignature::from_fifths(0);
+        assert_eq!(c.width(), 0.0);
+        assert_eq!(c.displayed_accidental("F#").unwrap().glyph, "\u{E262}");
+        assert_eq!(c.displayed_accidental("Bb").unwrap().glyph, "\u{E260}");
     }
 }

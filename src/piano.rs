@@ -6,6 +6,7 @@ use gpui_kit::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseBut
 
 use crate::midi::MidiEvent;
 use crate::theme;
+use crate::theory::pretty_accidentals;
 
 fn is_black_key(pc: u8) -> bool {
     matches!(pc % 12, 1 | 3 | 6 | 8 | 10)
@@ -87,7 +88,7 @@ pub fn render_piano<T: 'static>(
             bg
         };
 
-        let note_name = spell_pc(pc);
+        let note_name = pretty_accidentals(&spell_pc(pc));
         let label = if pc == 0 {
             format!("{note_name}{}", note / 12 - 1)
         } else {
@@ -235,7 +236,7 @@ pub fn render_piano<T: 'static>(
                     .text_size(px(10.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(label_color))
-                    .child(spell_pc(pc)),
+                    .child(pretty_accidentals(&spell_pc(pc))),
             )
     });
 

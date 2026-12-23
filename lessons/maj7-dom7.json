@@ -37,8 +37,11 @@
               "title",
               "intro",
               "comparison",
+              "progression",
+              "melody",
               "keyboard",
               "demo",
+              "timeline",
               "feedback",
               "exercise",
               "actions"
@@ -59,7 +62,10 @@
           {
             "id": "comparison",
             "component": "Row",
-            "children": ["maj7", "dom7"],
+            "children": [
+              "maj7",
+              "dom7"
+            ],
             "gap": 3
           },
           {
@@ -79,7 +85,13 @@
           {
             "id": "keyboard",
             "component": "Piano",
-            "highlightedNotes": ["C", "E", "G", "B", "Bb"],
+            "highlightedNotes": [
+              "C",
+              "E",
+              "G",
+              "B",
+              "Bb"
+            ],
             "label": "Compare B natural (major 7th) with B♭ (dominant 7th)"
           },
           {
@@ -87,17 +99,77 @@
             "component": "Playback",
             "label": "Hear Cmaj7 → C7",
             "chords": [
-              ["C4", "E4", "G4", "B4"],
-              ["C4", "E4", "G4", "Bb4"]
+              [
+                "C4",
+                "E4",
+                "G4",
+                "B4"
+              ],
+              [
+                "C4",
+                "E4",
+                "G4",
+                "Bb4"
+              ]
             ],
             "stepMs": 900
+          },
+          {
+            "id": "progression",
+            "component": "Progression",
+            "key": "Bb",
+            "mode": "major",
+            "progression": "ii – V – I",
+            "title": "ii–V–I in B♭ major"
+          },
+          {
+            "id": "melody",
+            "component": "Staff",
+            "title": "Melody in B♭ major",
+            "key": "Bb",
+            "mode": "major",
+            "timeSignature": "4/4",
+            "notes": [
+              "Bb3",
+              "D4",
+              "F4",
+              "A4",
+              "G4",
+              "F4",
+              "Eb4",
+              "D4"
+            ]
+          },
+          {
+            "id": "timeline",
+            "component": "Timeline",
+            "title": "The story of the seventh",
+            "events": [
+              {
+                "label": "Triad",
+                "title": "A major chord starts as three notes",
+                "detail": "C–E–G gives the bright major triad."
+              },
+              {
+                "label": "7th",
+                "title": "Add B natural for a major seventh",
+                "detail": "Cmaj7 has a shimmering semitone between B and C."
+              },
+              {
+                "label": "Dominant",
+                "title": "Lower B to B♭ for a dominant seventh",
+                "detail": "C7's B♭ wants to resolve down to A."
+              }
+            ]
           },
           {
             "id": "feedback",
             "component": "Callout",
             "tone": "info",
             "title": "Your turn",
-            "text": {"path": "/lesson/feedback"}
+            "text": {
+              "path": "/lesson/feedback"
+            }
           },
           {
             "id": "exercise",
@@ -111,20 +183,27 @@
           {
             "id": "actions",
             "component": "Row",
-            "children": ["hint-button", "skip-button"],
+            "children": [
+              "hint-button",
+              "skip-button"
+            ],
             "gap": 2
           },
           {
             "id": "hint-button",
             "component": "Button",
             "label": "Show hint",
-            "action": {"name": "hint"}
+            "action": {
+              "name": "hint"
+            }
           },
           {
             "id": "skip-button",
             "component": "Button",
             "label": "Skip exercise",
-            "action": {"name": "skip"}
+            "action": {
+              "name": "skip"
+            }
           }
         ]
       }

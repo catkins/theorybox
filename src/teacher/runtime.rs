@@ -28,6 +28,7 @@ use tokio::sync::Notify;
 
 use crate::audio;
 use crate::chord_builder::QUALITIES;
+use crate::teacher::decision::{self, QuickFeedback};
 use crate::teacher::exercise::{ExerciseResult, ExerciseSpec};
 use crate::teacher::history::{self, ArchiveStore, LessonArchive, LessonSummary, SavedLesson};
 use crate::teacher::music;
@@ -56,6 +57,11 @@ pub enum StudentEvent {
     ExerciseResult {
         result: ExerciseResult,
     },
+    /// A meaningful wrong attempt while the exercise is still pending. Used
+    /// for fast decision-model feedback; never wakes the main teacher turn.
+    ExerciseAttempt {
+        result: ExerciseResult,
+    },
     Action {
         action: ClientAction,
     },
@@ -70,6 +76,7 @@ impl StudentEvent {
     pub fn exercise_id(&self) -> Option<&str> {
         match self {
             Self::ExerciseResult { result } => Some(&result.exercise_id),
+            Self::ExerciseAttempt { result } => Some(&result.exercise_id),
             Self::Action { .. } => None,
             Self::TextSubmitted { .. } => None,
         }
@@ -118,6 +125,10 @@ pub enum AgentEvent {
     PlayMusic {
         blocks: Vec<Vec<u8>>,
         step_secs: f32,
+    },
+    QuickFeedback {
+        exercise_id: String,
+        feedback: QuickFeedback,
     },
     TurnCompleted,
     TurnFailed(String),
@@ -230,6 +241,9 @@ struct SharedState {
     archive_store: ArchiveStore,
     persist: bool,
     limits: Limits,
+    /// Cached OpenCode Go credential for best-effort System One fast feedback.
+    /// Captured once at runtime spawn so grading events never hit Keychain.
+    decision_api_key: Option<String>,
 }
 
 #[derive(Clone)]
@@ -401,7 +415,7 @@ struct ToolEnv {
 /// Build the live OpenCode Go teacher runtime. The model defaults to
 /// `deepseek-v4.1-flash` and can be configured in-app or with `THEORYBOX_TEACHER_MODEL`.
 pub fn spawn_live(config: RuntimeConfig) -> TeacherRuntimeHandle {
-    spawn_backend(config, move |shared, hub, sink, config| {
+    spawn_backend(config, true, move |shared, hub, sink, config| {
         let model_name = crate::teacher::settings::current_model_info().0;
         let Some(api_key) = crate::teacher::credentials::api_key_for_runtime() else {
             return Ok((
@@ -410,6 +424,10 @@ pub fn spawn_live(config: RuntimeConfig) -> TeacherRuntimeHandle {
                 model_name,
             ));
         };
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.decision_api_key = Some(api_key.clone());
+        }
         let client = rig_core::providers::opencode::go_new(api_key);
         let model = client.completion(model_name.clone());
         let backend = format!("OpenCode Go · {model_name}");
@@ -425,7 +443,7 @@ pub fn spawn_mock(
     script: Vec<Vec<rig_core::test_utils::MockStreamEvent>>,
     config: RuntimeConfig,
 ) -> TeacherRuntimeHandle {
-    spawn_backend(config, move |shared, hub, sink, config| {
+    spawn_backend(config, false, move |shared, hub, sink, config| {
         let model = rig_core::Model::from_stream_turns(script);
         let agent = build_agent(model, &config, shared, hub, sink);
         Ok((
@@ -436,7 +454,11 @@ pub fn spawn_mock(
     })
 }
 
-fn spawn_backend<F>(config: RuntimeConfig, build: F) -> TeacherRuntimeHandle
+fn spawn_backend<F>(
+    config: RuntimeConfig,
+    quick_feedback_enabled: bool,
+    build: F,
+) -> TeacherRuntimeHandle
 where
     F: FnOnce(
             Arc<Mutex<SharedState>>,
@@ -501,6 +523,7 @@ where
                         max_turns: config.max_turns,
                         await_timeout_secs: config.await_timeout_secs,
                     },
+                    decision_api_key: None,
                 }));
                 let hub = Arc::new(InteractionHub::default());
                 let sink = EventSink { tx: event_tx };
@@ -526,7 +549,17 @@ where
                 } else {
                     AgentStatus::Error
                 }));
-                run_loop(agent, backend_label, model_label, shared, hub, sink, cmd_rx).await;
+                run_loop(
+                    agent,
+                    backend_label,
+                    model_label,
+                    shared,
+                    hub,
+                    sink,
+                    cmd_rx,
+                    quick_feedback_enabled,
+                )
+                .await;
             });
         })
         .expect("spawn teacher runtime thread");
@@ -572,6 +605,54 @@ where
 // ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
+
+fn maybe_spawn_quick_feedback(
+    shared: &Arc<Mutex<SharedState>>,
+    sink: &EventSink,
+    event: &StudentEvent,
+) {
+    let result = match event {
+        StudentEvent::ExerciseResult { result } => result.clone(),
+        StudentEvent::ExerciseAttempt { result } => result.clone(),
+        _ => return,
+    };
+    let Some(model) = decision::configured_decision_model() else {
+        return;
+    };
+    let (api_key, spec, student_context) = {
+        let guard = shared.lock().unwrap();
+        let Some(api_key) = guard.decision_api_key.clone() else {
+            return;
+        };
+        let spec = guard
+            .active_exercise
+            .as_ref()
+            .filter(|active| active.exercise_id == result.exercise_id)
+            .map(|active| active.spec.clone());
+        (api_key, spec, Some(guard.progress.prompt_summary()))
+    };
+    let sink = sink.clone();
+    tokio::spawn(async move {
+        match decision::evaluate_quick_feedback(
+            api_key,
+            model,
+            result.clone(),
+            spec,
+            student_context,
+        )
+        .await
+        {
+            Ok(feedback) => sink.emit(AgentEvent::QuickFeedback {
+                exercise_id: result.exercise_id,
+                feedback,
+            }),
+            Err(_) => {
+                // Fast feedback is best-effort; local feedback and the main
+                // teacher turn remain unaffected.
+            }
+        }
+    });
+}
 
 fn emit_snapshot(
     shared: &Arc<Mutex<SharedState>>,
@@ -642,6 +723,7 @@ async fn run_loop(
     hub: Arc<InteractionHub>,
     sink: EventSink,
     mut cmd_rx: UnboundedReceiver<RuntimeCommand>,
+    quick_feedback_enabled: bool,
 ) {
     let mut turn: Option<tokio::task::JoinHandle<()>> = None;
     loop {
@@ -671,7 +753,12 @@ async fn run_loop(
                         }
                         Some(RuntimeCommand::Student(event)) => {
                             record_student_event(&shared, &event);
-                            hub.push(event);
+                            if quick_feedback_enabled {
+                                maybe_spawn_quick_feedback(&shared, &sink, &event);
+                            }
+                            if !matches!(event, StudentEvent::ExerciseAttempt { .. }) {
+                                hub.push(event);
+                            }
                         }
                         Some(RuntimeCommand::ResetSession) => {
                             if let Some(handle) = turn.take() {
@@ -744,6 +831,12 @@ async fn run_loop(
                 }
                 RuntimeCommand::Student(event) => {
                     record_student_event(&shared, &event);
+                    if quick_feedback_enabled {
+                        maybe_spawn_quick_feedback(&shared, &sink, &event);
+                    }
+                    if matches!(event, StudentEvent::ExerciseAttempt { .. }) {
+                        continue;
+                    }
                     hub.push(event.clone());
                     // No turn is waiting: treat the meaningful interaction as a
                     // new conversational event so the teacher can respond/adapt.
@@ -771,6 +864,10 @@ fn event_summary(event: &StudentEvent) -> String {
         StudentEvent::ExerciseResult { result } => format!(
             "Exercise {} finished with status {:?} after {} attempt(s), expected {:?}, mistakes {:?}",
             result.exercise_id, result.status, result.attempts, result.expected, result.mistakes
+        ),
+        StudentEvent::ExerciseAttempt { result } => format!(
+            "Exercise {} wrong attempt #{}: expected {:?}, mistakes {:?}",
+            result.exercise_id, result.attempts, result.expected, result.mistakes
         ),
         StudentEvent::Action { action } => format!(
             "Student action '{}' on component {}: {}",
@@ -956,14 +1053,16 @@ fn system_prompt(shared: &SharedState) -> String {
     format!(
         r#"You are TheoryBox's AI music teacher: a patient, encouraging, expert music theory tutor running inside a native macOS music-theory trainer.
 
-You compose interactive lessons from a constrained native component catalogue using the provided tools. The lesson surface is the primary teaching canvas and now fills the full-width main panel; the conversation appears in a dock below it. Put detailed explanations, reference material, comparisons, examples and practice into the lesson surface using Heading, Text, Callout, Card and Row/Column layouts plus the music components (ChordDiagram, ScaleDiagram, Staff, Piano, CircleOfFifths, Tonnetz, Playback). Keep conversational replies concise and complementary: a short framing or feedback note (usually 1–3 short paragraphs), the key takeaway, and a clear next step — don't duplicate a long theory essay in chat when it belongs in the lesson surface.
+You compose interactive lessons from a constrained native component catalogue using the provided tools. The lesson surface is the primary teaching canvas and now fills the full-width main panel; the conversation appears in a dock below it. Put detailed explanations, reference material, comparisons, examples and practice into the lesson surface using Heading, Text, Callout, Card and Row/Column layouts plus the music components (ChordDiagram, ScaleDiagram, Staff, Progression, Piano, CircleOfFifths, Tonnetz, Playback) and Timeline for narrative arcs, history and form. Keep conversational replies concise and complementary: a short framing or feedback note (usually 1–3 short paragraphs), the key takeaway, and a clear next step — don't duplicate a long theory essay in chat when it belongs in the lesson surface.
 
 Conversational replies and Text/Callout/Feedback component copy render as Markdown (bold, italics, headings, bullet/numbered lists, inline code, code blocks, blockquotes, tables, links). Use it for scannable structure without over-formatting.
 
 Tool-efficiency rules:
 - Build a complete lesson in one create_surface followed by one update_components call containing all components (plus one update_data_model if needed). Batch independent tool calls in the same assistant turn.
 - Avoid piecemeal one-component-per-turn construction, repetitive query_theory calls, or rebuilding the entire lesson when a targeted update_components/update_data_model suffices.
-- Prefer visual structure over prose walls: comparisons in a Row of Cards/ChordDiagrams, a Piano for highlighted tones, a Staff for notation, Playback for demonstrations, and an exercise component for practice.
+- Prefer visual structure over prose walls: comparisons in a Row of Cards/ChordDiagrams, a Piano for highlighted tones, a Staff for melodies/notation, a Progression for Roman-numeral progressions, Timeline for stories/history, Playback for demonstrations, and an exercise component for practice. ChordDiagram, ScaleDiagram, Progression, Staff and Playback all have built-in Play buttons; don't create separate play buttons for them.
+- Rich lessons: use ChordDiagram for chord construction comparisons, Progression to show functional harmony and voice-leading stories, Staff for melodies and chord/scale notation, and Timeline for historical context or step-by-step narrative. Mix at most a few large visual components with concise Markdown explanations so the surface remains scannable.
+- Melodies and key signatures: when using Staff with notes (melody) or chords, always pass `key` (and `mode` when minor), plus `timeSignature` when it helps; scales derive their key signature automatically. Use conventional ASCII spellings such as "Bb" and "F#" in note/key/component names — the renderer converts them to proper ♭/♯ glyphs everywhere in the UI. Never write curly quotes or unicode accidentals inside music data fields.
 - Detailed reference material should live in the surface's Text/Callout/Cards; chat messages should stay focused and conversational.
 
 The app owns all deterministic music theory, chord/scale spelling, MIDI parsing, scoring and audio playback. Never invent note spellings or validate answers yourself — call query_theory when you need authoritative theory, and let exercises evaluate the student locally.
@@ -1415,6 +1514,7 @@ fn tool_await_interaction(
                         // Surface actions/input are meaningful interruptions too,
                         // so the teacher can answer a question mid-exercise.
                         StudentEvent::ExerciseResult { result } => result.exercise_id == *id,
+                        StudentEvent::ExerciseAttempt { .. } => false,
                         StudentEvent::Action { .. } | StudentEvent::TextSubmitted { .. } => true,
                     },
                     None => true,
@@ -2242,6 +2342,7 @@ mod tests {
     fn offline_runtime_explains_missing_key_without_inference() {
         let handle = spawn_backend(
             RuntimeConfig::ephemeral(),
+            false,
             |_shared, _hub, _sink, _config| {
                 Err("OpenCode Go is unavailable (OPENCODE_API_KEY is not set). Set OPENCODE_API_KEY to enable live lessons.".into())
             },
