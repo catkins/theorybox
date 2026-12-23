@@ -115,7 +115,7 @@ pub struct TeacherWorkspace {
     input_focus: FocusHandle,
     lesson_focus: FocusHandle,
     lesson_scroll: ScrollHandle,
-    chat_scroll: ScrollHandle,
+    follow_stream_bottom: bool,
     surface_input_focus: Option<SurfaceInputFocus>,
     surface_text_inputs: HashMap<String, String>,
     local_piano_held: Vec<u8>,
@@ -164,7 +164,7 @@ impl TeacherWorkspace {
             input_focus,
             lesson_focus,
             lesson_scroll: ScrollHandle::new(),
-            chat_scroll: ScrollHandle::new(),
+            follow_stream_bottom: false,
             surface_input_focus: None,
             surface_text_inputs: HashMap::new(),
             local_piano_held: Vec::new(),
@@ -218,14 +218,16 @@ impl TeacherWorkspace {
         if animating {
             self.thinking_phase = self.thinking_phase.wrapping_add(1);
         }
+        let had_pending = self.pending_scroll_target.is_some();
         let scrolled = self.maybe_scroll_to_pending(cx);
-        if any || animating || scrolled {
-            if any {
-                self.chat_scroll.scroll_to_bottom();
-            }
+        let follow = std::mem::take(&mut self.follow_stream_bottom);
+        if follow && !had_pending && self.pending_scroll_target.is_none() {
+            self.lesson_scroll.scroll_to_bottom();
+        }
+        if any || animating || scrolled || follow {
             cx.notify();
         }
-        any || scrolled
+        any || scrolled || follow
     }
 
     fn reset_telemetry(&mut self) {
@@ -276,9 +278,9 @@ impl TeacherWorkspace {
                 self.pending_scroll_target = None;
                 self.exercise_bounds.borrow_mut().clear();
                 self.sync_exercises_from_surfaces();
+                self.follow_stream_bottom = false;
                 self.lesson_scroll
                     .set_offset(gpui_kit::point(px(0.0), px(0.0)));
-                self.chat_scroll.scroll_to_bottom();
             }
             AgentEvent::Status(status) => {
                 match status {
@@ -300,11 +302,13 @@ impl TeacherWorkspace {
                 self.thinking_phase = 0;
                 self.reset_telemetry();
                 self.start_work_timer();
+                self.follow_stream_bottom = true;
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
             }
             AgentEvent::TextDelta(delta) => {
+                self.follow_stream_bottom = true;
                 if let Some(last) = self.transcript.last_mut() {
                     if last.role == TranscriptRole::Assistant && last.streaming {
                         last.text.push_str(&delta);
@@ -370,6 +374,7 @@ impl TeacherWorkspace {
                     self.status = AgentStatus::Thinking;
                     self.start_work_timer();
                 }
+                self.follow_stream_bottom = true;
             }
             AgentEvent::ToolFinished {
                 call_id,
@@ -509,6 +514,7 @@ impl TeacherWorkspace {
                     text: format!("Teacher error: {message}"),
                     streaming: false,
                 });
+                self.follow_stream_bottom = true;
             }
             AgentEvent::Cancelled => {
                 self.busy = false;
@@ -545,6 +551,7 @@ impl TeacherWorkspace {
             .and_then(|entry| entry.component_id.clone())
             .unwrap_or_else(|| exercise_id.to_string());
         self.pending_scroll_target = Some(component_id);
+        self.follow_stream_bottom = false;
         self.exercise_bounds.borrow_mut().clear();
     }
 
@@ -907,7 +914,9 @@ impl TeacherWorkspace {
         self.reset_telemetry();
         self.start_work_timer();
         self.runtime.send_message(text);
-        self.chat_scroll.scroll_to_bottom();
+        self.pending_scroll_target = None;
+        self.lesson_scroll.scroll_to_bottom();
+        self.follow_stream_bottom = false;
         cx.notify();
     }
 
@@ -1287,12 +1296,12 @@ impl TeacherWorkspace {
                 self.credential_error = None;
                 self.credential_notice = None;
                 self.show_credentials = false;
-                self.chat_scroll.scroll_to_bottom();
                 self.transcript.push(ChatDisplay {
                     role: TranscriptRole::System,
                     text: "Saved the OpenCode Go API key in the macOS Keychain.".into(),
                     streaming: false,
                 });
+                self.follow_stream_bottom = true;
                 self.reconnect_runtime(cx);
             }
             Err(err) => {
@@ -1312,12 +1321,12 @@ impl TeacherWorkspace {
                 self.model_source = ModelSource::Saved.label().to_string();
                 self.model_error = None;
                 self.show_credentials = false;
-                self.chat_scroll.scroll_to_bottom();
                 self.transcript.push(ChatDisplay {
                     role: TranscriptRole::System,
                     text: format!("Using OpenCode Go model **{model}**."),
                     streaming: false,
                 });
+                self.follow_stream_bottom = true;
                 self.reconnect_runtime(cx);
             }
             Err(err) => {
@@ -1435,7 +1444,6 @@ impl TeacherWorkspace {
         self.pending_scroll_target = None;
         self.exercise_bounds.borrow_mut().clear();
         self.backend_label = "Connecting…".into();
-        self.chat_scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1494,7 +1502,6 @@ impl TeacherWorkspace {
                 error: None,
             },
         ];
-        self.chat_scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1918,25 +1925,25 @@ impl TeacherWorkspace {
                     ),
             );
 
-        let body = if let Some(surface) = self.surfaces.active().cloned() {
+        let mut stream_children: Vec<AnyElement> = Vec::new();
+        let active_surface = self.surfaces.active().cloned();
+        let has_surface = active_surface.is_some();
+        if let Some(surface) = active_surface {
             let root_id = if surface.root_id.is_empty() {
                 "root"
             } else {
                 surface.root_id.as_str()
             };
             if surface.components.is_empty() || surface.component(root_id).is_none() {
-                // createSurface arrives before updateComponents in a live tool
-                // stream; show a calm building state instead of an error.
-                self.render_pending_surface()
+                stream_children.push(self.render_pending_surface());
             } else {
                 let surface_id = surface.id.clone();
-                let mut children: Vec<AnyElement> =
-                    vec![self.render_surface(&surface, &surface_id, cx)];
+                let mut surface_children = vec![self.render_surface(&surface, &surface_id, cx)];
                 if let Some(active) = self.active_exercise.clone() {
                     let rendered = self.exercise_is_rendered_in(&surface, &active);
                     if !rendered {
                         let rendered = self.render_exercise_by_id(&active, None, None, cx);
-                        children.push(
+                        surface_children.push(
                             div()
                                 .mt(px(12.0))
                                 .child(self.track_exercise_bounds(active.clone(), rendered))
@@ -1944,17 +1951,55 @@ impl TeacherWorkspace {
                         );
                     }
                 }
+                stream_children.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .children(surface_children)
+                        .into_any_element(),
+                );
+            }
+        }
+        let retained: Vec<&ChatDisplay> = self
+            .transcript
+            .iter()
+            .rev()
+            .take(80)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let base_index = self.transcript.len().saturating_sub(retained.len());
+        let messages: Vec<AnyElement> = retained
+            .into_iter()
+            .enumerate()
+            .map(|(offset, message)| render_chat_message(base_index + offset, message))
+            .collect();
+        if !messages.is_empty() {
+            if has_surface {
+                stream_children.push(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .bg(rgb(theme::BORDER))
+                        .my(px(2.0))
+                        .into_any_element(),
+                );
+            }
+            stream_children.push(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .children(children)
-                    .into_any_element()
-            }
-        } else {
+                    .gap_2()
+                    .children(messages)
+                    .into_any_element(),
+            );
+        }
+        if stream_children.is_empty() {
             let _ = &lesson_focus;
-            self.render_empty_state(cx)
-        };
+            stream_children.push(self.render_empty_state(cx));
+        }
 
         div()
             .track_focus(&self.lesson_focus)
@@ -1967,8 +2012,8 @@ impl TeacherWorkspace {
             .child(header)
             .child(
                 div()
-                    .id("teacher-lesson-scroll")
-                    .debug_selector(|| "teacher-lesson-scroll".into())
+                    .id("teacher-stream-scroll")
+                    .debug_selector(|| "teacher-stream-scroll".into())
                     .track_scroll(&self.lesson_scroll)
                     .vertical_scrollbar(&self.lesson_scroll)
                     .flex_1()
@@ -1977,7 +2022,14 @@ impl TeacherWorkspace {
                     .px(px(24.0))
                     .pt(px(6.0))
                     .pb(px(24.0))
-                    .child(body),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .w_full()
+                            .children(stream_children),
+                    ),
             )
             .into_any_element()
     }
@@ -2806,163 +2858,108 @@ impl TeacherWorkspace {
         })
     }
 
-    fn render_chat_dock(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_waiting_status(&self) -> Option<AnyElement> {
+        if self.status != AgentStatus::WaitingForStudent {
+            return None;
+        }
+        let metrics = waiting_metrics(
+            self.token_usage,
+            self.tool_activity.len(),
+            self.work_elapsed(),
+        );
+        Some(
+            div()
+                .id("teacher-waiting-status")
+                .debug_selector(|| "teacher-waiting-status".into())
+                .mx(px(24.0))
+                .mb_2()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(theme::SURFACE_RAISED))
+                .border_1()
+                .border_color(rgb(theme::WARNING))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme::WARNING))
+                        .child(
+                            "Waiting for your answer — play on the keyboard, on-screen piano or MIDI.",
+                        ),
+                )
+                .when(!metrics.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.0))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(metrics),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_activity_bubble(&self) -> Option<AnyElement> {
+        if self.status != AgentStatus::Thinking {
+            return None;
+        }
+        let writing = self
+            .transcript
+            .last()
+            .map(|message| message.role == TranscriptRole::Assistant && message.streaming)
+            .unwrap_or(false);
+        Some(
+            div()
+                .flex_none()
+                .px(px(24.0))
+                .pb_2()
+                .child(render_thinking_bubble(
+                    self.thinking_phase,
+                    self.active_tool.as_deref(),
+                    writing,
+                    self.work_elapsed(),
+                    self.token_usage,
+                    &self.tool_activity,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let input_has_focus = self.input_focus.is_focused(window)
             && self.surface_input_focus.is_none()
             && !self.credential_focus
             && !self.model_focus;
-
-        let retained: Vec<&ChatDisplay> = self
-            .transcript
-            .iter()
-            .rev()
-            .take(80)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let base_index = self.transcript.len().saturating_sub(retained.len());
-        let mut messages: Vec<AnyElement> = retained
-            .into_iter()
-            .enumerate()
-            .map(|(offset, message)| render_chat_message(base_index + offset, message))
-            .collect();
-        if self.status == AgentStatus::Thinking {
-            let writing = self
-                .transcript
-                .last()
-                .map(|message| message.role == TranscriptRole::Assistant && message.streaming)
-                .unwrap_or(false);
-            messages.push(render_thinking_bubble(
-                self.thinking_phase,
-                self.active_tool.as_deref(),
-                writing,
-                self.work_elapsed(),
-                self.token_usage,
-                &self.tool_activity,
-            ));
-        }
-
-        let status_line: Option<AnyElement> = if self.status == AgentStatus::WaitingForStudent {
-            let metrics = waiting_metrics(
-                self.token_usage,
-                self.tool_activity.len(),
-                self.work_elapsed(),
-            );
-            Some(
-                div()
-                    .id("teacher-waiting-status")
-                    .debug_selector(|| "teacher-waiting-status".into())
-                    .mx_4()
-                    .mb_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(theme::SURFACE_RAISED))
-                    .border_1()
-                    .border_color(rgb(theme::WARNING))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::WARNING))
-                            .child(
-                                "Waiting for your answer — play on the keyboard, on-screen piano or MIDI.",
-                            ),
-                    )
-                    .when(!metrics.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(10.0))
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .child(metrics),
-                        )
-                    })
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
-
         let input_entity = entity.clone();
         let focus_for_click = self.input_focus.clone();
         let send_entity = entity.clone();
-
         div()
             .flex_none()
-            .h(px(300.0))
             .flex()
             .flex_col()
+            .gap_1()
             .bg(rgb(theme::SIDEBAR_BG))
             .border_t_1()
             .border_color(rgb(theme::BORDER))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .pt_2()
-                    .pb_1()
-                    .child(crate::exercise::section_label("CONVERSATION"))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child("Teacher explanations stream here · lessons render above"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("teacher-chat-scroll")
-                    .debug_selector(|| "teacher-chat-scroll".into())
-                    .track_scroll(&self.chat_scroll)
-                    .vertical_scrollbar(&self.chat_scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(messages.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .rounded_lg()
-                                .bg(rgb(theme::SURFACE))
-                                .border_1()
-                                .border_color(rgb(theme::BORDER))
-                                .text_sm()
-                                .text_color(rgb(theme::TEXT_SECONDARY))
-                                .child("Ask anything about music theory. The teacher can show diagrams, play examples and build exercises you play on your keyboard."),
-                        )
-                    })
-                    .children(messages),
-            )
-            .when_some(status_line, |this, line| this.child(line))
+            .px(px(24.0))
+            .pt_2()
+            .pb_2()
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_end()
                     .gap_2()
-                    .px_4()
-                    .pt_2()
-                    .pb_2()
-                    .border_t_1()
-                    .border_color(rgb(theme::BORDER))
                     .child(
                         div()
                             .id("teacher-chat-input")
@@ -3005,14 +3002,11 @@ impl TeacherWorkspace {
                                     .text_color(rgb(theme::TEXT_FAINT))
                                     .child(placeholder)
                             } else {
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(theme::TEXT))
-                                    .child(format!(
-                                        "{}{}",
-                                        self.chat_input,
-                                        if input_has_focus { "▍" } else { "" }
-                                    ))
+                                div().text_sm().text_color(rgb(theme::TEXT)).child(format!(
+                                    "{}{}",
+                                    self.chat_input,
+                                    if input_has_focus { "▍" } else { "" }
+                                ))
                             }),
                     )
                     .child(ws_button(
@@ -3027,11 +3021,11 @@ impl TeacherWorkspace {
             )
             .child(
                 div()
-                    .px_4()
-                    .pb_2()
                     .text_size(px(10.0))
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Enter to send · Esc returns computer keys to the piano · Tab focuses chat"),
+                    .child(
+                        "Enter to send · Esc returns computer keys to the piano · Tab focuses chat",
+                    ),
             )
             .into_any_element()
     }
@@ -5103,6 +5097,8 @@ impl TeacherWorkspace {
 
 impl gpui_kit::Render for TeacherWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.render_waiting_status();
+        let activity = self.render_activity_bubble();
         div()
             .size_full()
             .flex()
@@ -5120,7 +5116,20 @@ impl gpui_kit::Render for TeacherWorkspace {
                     .child(self.render_credentials_panel(cx))
                     .into_any_element()
             } else {
-                self.render_chat_dock(window, cx)
+                let mut footer: Vec<AnyElement> = Vec::new();
+                if let Some(waiting) = waiting {
+                    footer.push(waiting);
+                }
+                if let Some(activity) = activity {
+                    footer.push(activity);
+                }
+                footer.push(self.render_composer(window, cx));
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .children(footer)
+                    .into_any_element()
             })
     }
 }
