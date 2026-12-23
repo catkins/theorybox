@@ -118,7 +118,7 @@ The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real 
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
 - computer-keyboard note presses and shortcuts (`A`, `3`, `N`, `M`, `R`, `I`, quiz number keys, and Scales shortcuts `1`, `N` including Degree finder),
 - interactions across all nine modules: scale-degree finder, chord builder target playback, intervals, Roman numeral solve + stave reveal, Ear Training choice scoring + playback sequence, voice-leading completion, Tonnetz `R → L → P` keyboard transforms, and AI Teacher fixture + scripted Rig mock-agent lesson flow (construct lesson → await Cmaj7 → adapt to C7 → final explanation); plus circle-of-fifths key/root selection, mode switching, and all the earlier chord/scale assertions,
-- real rendered PNG screenshots (`sim-out/01-start.png` … `28-teacher-lesson-complete.png`, including `24-teacher-fixture.png`, `25-teacher-local-feedback.png`, `26-teacher-agent-lesson.png`, `27-teacher-adaptive.png`, `28-teacher-lesson-complete.png`, `29-teacher-credentials.png`).
+- real rendered PNG screenshots (`sim-out/01-start.png` … `29-teacher-credentials.png`, including `24-teacher-fixture.png`, `25-teacher-local-feedback.png`, `26-teacher-agent-lesson.png`, `27-teacher-adaptive.png`, `28-teacher-lesson-complete.png`, `29-teacher-credentials.png`).
 
 It needs no visible window, screen-recording permission, or accessibility permission.
 
