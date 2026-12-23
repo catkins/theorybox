@@ -231,7 +231,7 @@ pub fn acceptance_script() -> Vec<Vec<rig_core::test_utils::MockStreamEvent>> {
 
     let turn3 = vec![
         MockStreamEvent::text(
-            "That's it! Cmaj7 has B natural (a major seventh above C); C7 has B♭ (a minor seventh). That one-semitone difference is why C7 wants to resolve to F while Cmaj7 feels settled.",
+            "That's it! Here's the one-semitone difference:\n\n- **Cmaj7** has **B natural** — a *major seventh* above C.\n- **C7** has **B♭** — a *minor seventh* above C.\n\nThat's why `C7 → F` pulls so strongly: the B♭ wants to resolve down to A.\n\n> Cmaj7 feels settled; C7 wants to move.",
         ),
         MockStreamEvent::final_response_with_default_usage(),
     ];

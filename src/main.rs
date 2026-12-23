@@ -47,6 +47,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
             icon::set_dock_icon();
             staff::load_fonts(cx);
             audio::init();

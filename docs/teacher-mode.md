@@ -188,6 +188,7 @@ On startup the runtime loads the profile, reconstructs the surface store and sim
 
 - Lesson pane and chat pane sit side by side inside the existing main content area; the sidebar gains **AI Teacher** as the first mode.
 - The lesson pane scrolls independently (`ScrollHandle`), and the chat pane auto-scrolls to the newest message.
+- Chat replies, `Text`, `Callout` and `Feedback` component copy render Markdown natively through GPUI Kit's dark-themed `TextView` — bold/italic, headings, bullet/numbered lists, inline code, fenced code blocks, blockquotes, task lists, tables and safe `http(s)` links. The system prompt encourages concise, scannable Markdown in explanations without over-formatting.
 - Chat input uses a tracked `FocusHandle`; while focused, keystrokes edit text instead of playing piano notes. `Enter` sends, `Escape` (or **⌨ Play on keys**) returns computer keys to the piano. Platform shortcuts such as `⌘Q` are not consumed. `TextInput` surface components share the same focused-input path.
 - `CircleOfFifths` reuses `src/circle.rs` through a clonable-closure overload so each component can own its selection. `Tonnetz` shows the current triad with clickable P/L/R transforms (reusing `Triad`/`Transform` semantics and audio). `Staff`, `Piano`, and diagrams reuse `staff.rs`, `piano.rs`, `theory.rs`, and `music.rs`.
 - The bundled JSON fixture `lessons/maj7-dom7.json` is loaded through the same validated protocol for screenshot/E2E tests and the offline **Open sample lesson** button.

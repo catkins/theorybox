@@ -9,6 +9,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use gpui_kit::component::text::TextView as MarkdownView;
 use gpui_kit::{
     div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Context, ElementId,
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, ScrollHandle, SharedString, Window,
@@ -1571,7 +1572,7 @@ impl TeacherWorkspace {
             .into_any_element()
         };
 
-        let messages: Vec<AnyElement> = self
+        let retained: Vec<&ChatDisplay> = self
             .transcript
             .iter()
             .rev()
@@ -1579,7 +1580,12 @@ impl TeacherWorkspace {
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .map(render_chat_message)
+            .collect();
+        let base_index = self.transcript.len().saturating_sub(retained.len());
+        let messages: Vec<AnyElement> = retained
+            .into_iter()
+            .enumerate()
+            .map(|(offset, message)| render_chat_message(base_index + offset, message))
             .collect();
 
         let status_line: Option<AnyElement> = if let Some(tool) = &self.active_tool {
@@ -1890,7 +1896,12 @@ impl TeacherWorkspace {
                 } else {
                     theme::TEXT_SECONDARY
                 };
-                paragraph(&value, color, 14.0).into_any_element()
+                markdown_view(
+                    format!("teacher-text-{surface_id}-{id}"),
+                    &value,
+                    color,
+                    14.0,
+                )
             }
             Callout { tone, title, text } => {
                 let (bg, border, text_color, icon) =
@@ -1937,7 +1948,12 @@ impl TeacherWorkspace {
                                         .child(title),
                                 )
                             })
-                            .child(paragraph(&value, text_color, 13.0)),
+                            .child(markdown_view(
+                                format!("teacher-callout-{surface_id}-{id}"),
+                                &value,
+                                text_color,
+                                13.0,
+                            )),
                     )
                     .into_any_element()
             }
@@ -1989,7 +2005,12 @@ impl TeacherWorkspace {
                                         .child(title),
                                 )
                             })
-                            .child(div().text_sm().text_color(rgb(text_color)).child(message)),
+                            .child(markdown_view(
+                                format!("teacher-feedback-{surface_id}-{id}"),
+                                &message,
+                                text_color,
+                                13.0,
+                            )),
                     )
                     .into_any_element()
             }
@@ -3366,6 +3387,24 @@ fn tone_palette(tone: &str) -> (u32, u32, u32, &'static str) {
     }
 }
 
+fn markdown_view(id: impl Into<ElementId>, text: &str, color: u32, size: f32) -> AnyElement {
+    if text.trim().is_empty() {
+        return div().into_any_element();
+    }
+    MarkdownView::markdown(id, SharedString::from(text.to_string()))
+        .text_size(px(size))
+        .text_color(rgb(color))
+        .w_full()
+        .min_w(px(0.0))
+        .selectable(true)
+        .on_link_click(|destination, _, _, cx| {
+            if destination.starts_with("https://") || destination.starts_with("http://") {
+                cx.open_url(destination);
+            }
+        })
+        .into_any_element()
+}
+
 fn paragraph(text: &str, color: u32, size: f32) -> impl IntoElement {
     div()
         .flex()
@@ -3382,7 +3421,7 @@ fn paragraph(text: &str, color: u32, size: f32) -> impl IntoElement {
         }))
 }
 
-fn render_chat_message(message: &ChatDisplay) -> AnyElement {
+fn render_chat_message(index: usize, message: &ChatDisplay) -> AnyElement {
     let (role_label, bg, border, text_color) = match message.role {
         TranscriptRole::User => ("YOU", theme::ACCENT_DIM, theme::ACCENT_SOFT, theme::TEXT),
         TranscriptRole::Assistant => ("TEACHER", theme::SURFACE, theme::BORDER, theme::TEXT),
@@ -3418,7 +3457,16 @@ fn render_chat_message(message: &ChatDisplay) -> AnyElement {
                 }))
                 .child(role_label),
         )
-        .child(paragraph(&text, text_color, 13.0))
+        .child(markdown_view(
+            format!("teacher-chat-md-{index}"),
+            &text,
+            text_color,
+            if message.role == TranscriptRole::System {
+                12.0
+            } else {
+                13.0
+            },
+        ))
         .into_any_element()
 }
 

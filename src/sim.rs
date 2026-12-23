@@ -71,6 +71,7 @@ impl Sim {
         let mut cx = VisualTestAppContext::new(platform);
         cx.update(|app| {
             gpui_kit::init(app);
+            gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, app);
             staff::load_fonts(app);
         });
         let view_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
