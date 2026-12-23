@@ -21,6 +21,10 @@ struct ActiveClip {
     samples: Arc<[f32]>,
     pos: f64,
     step: f64,
+    /// Current linear gain; clips replaced by a new clip fade out instead of
+    /// cutting off mid-waveform.
+    gain: f32,
+    fade_step: f32,
 }
 
 #[cfg(any(test, not(feature = "sim")))]
@@ -43,6 +47,8 @@ impl Mixer {
             samples,
             pos: 0.0,
             step: SAMPLE_RATE as f64 / self.output_rate,
+            gain: 1.0,
+            fade_step: 0.0,
         }
     }
 
@@ -54,9 +60,15 @@ impl Mixer {
         }
     }
 
-    /// Replace whatever is playing with a single clip (Hear buttons, quizzes).
+    /// Replace whatever is playing with a single clip (Hear buttons, quizzes),
+    /// fading the old sound out briefly so switching chords never clicks.
     pub(crate) fn play_clip(&mut self, samples: Arc<[f32]>) {
-        self.clips.clear();
+        let fade_frames = (self.output_rate * 0.012).max(1.0) as f32;
+        for clip in &mut self.clips {
+            if clip.gain > 0.0 {
+                clip.fade_step = -clip.gain / fade_frames;
+            }
+        }
         self.add_note(samples);
     }
 
@@ -74,15 +86,23 @@ impl Mixer {
                     (0.0, true)
                 } else {
                     let i = pos as usize;
-                    let finish_after = i + 1 >= len;
-                    let sample = if finish_after {
+                    let mut finished = i + 1 >= len;
+                    let mut sample = if finished {
                         clip.samples[i]
                     } else {
                         let frac = (pos - i as f64) as f32;
                         clip.samples[i] * (1.0 - frac) + clip.samples[i + 1] * frac
                     };
                     clip.pos += clip.step;
-                    (sample, finish_after)
+                    sample *= clip.gain;
+                    if clip.fade_step < 0.0 {
+                        clip.gain += clip.fade_step;
+                        if clip.gain <= 0.0 {
+                            clip.gain = 0.0;
+                            finished = true;
+                        }
+                    }
+                    (sample, finished)
                 }
             };
             mix += sample;
@@ -277,5 +297,29 @@ mod tests {
         }
         let expected = 100.0 * 48_000.0 / 44_100.0;
         assert!((frames as f32 - expected).abs() <= 2.0);
+    }
+
+    #[test]
+    fn replacing_clip_fades_old_sound_instead_of_cutting_it() {
+        let mut mixer = Mixer::new(44_100);
+        mixer.play_clip(Arc::from(vec![0.5_f32; 2000].into_boxed_slice()));
+        let _ = mixer.next_sample();
+        mixer.play_clip(Arc::from(vec![0.0_f32; 2000].into_boxed_slice()));
+        assert_eq!(mixer.clips.len(), 2);
+        let first = mixer.next_sample();
+        let second = mixer.next_sample();
+        assert!(first > 0.45 && first <= 0.5);
+        assert!(
+            second < first && second > 0.45,
+            "old clip should fade smoothly, got {second} after {first}"
+        );
+        for _ in 0..600 {
+            let _ = mixer.next_sample();
+        }
+        assert_eq!(
+            mixer.clips.len(),
+            1,
+            "old clip should be dropped after 12 ms fade"
+        );
     }
 }
