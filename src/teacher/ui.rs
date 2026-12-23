@@ -1578,18 +1578,30 @@ impl TeacherWorkspace {
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child("Connect OpenCode Go for live lessons, or explore the bundled sample:"),
                     )
-                    .child(ws_button(
-                        "teacher-open-credentials".to_string(),
-                        "🔑 Connect OpenCode Go",
-                        true,
-                        false,
-                        {
-                            let entity = entity.clone();
-                            move |_, _, cx| {
+                    .child({
+                        let entity = entity.clone();
+                        div()
+                            .id("teacher-open-credentials")
+                            .debug_selector(|| "teacher-open-credentials".into())
+                            .w(px(34.0))
+                            .h(px(34.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(rgb(theme::ACCENT_SOFT))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x33426f)))
+                            .active(|s| s.opacity(0.88))
+                            .text_size(px(16.0))
+                            .text_color(rgb(theme::ACCENT_BRIGHT))
+                            .on_click(move |_, _, cx| {
                                 entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
-                            }
-                        },
-                    ))
+                            })
+                            .child("⚙")
+                    })
                     .child(ws_button(
                         "teacher-load-fixture".to_string(),
                         "Open sample lesson",
@@ -1644,23 +1656,44 @@ impl TeacherWorkspace {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(crate::exercise::section_label("OPENCODE GO API KEY"))
-                .child(ws_button(
-                    "teacher-credentials-close".to_string(),
-                    "Close",
-                    false,
-                    false,
-                    move |_, _, cx| {
-                        close_entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
-                    },
-                ))
+                .child(crate::exercise::section_label("TEACHER SETTINGS"))
+                .child(
+                    div()
+                        .id("teacher-credentials-close")
+                        .debug_selector(|| "teacher-credentials-close".into())
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .bg(rgb(theme::SURFACE_RAISED))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                        .active(|s| s.opacity(0.85))
+                        .text_size(px(14.0))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .on_click(move |_, _, cx| {
+                            close_entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
+                        })
+                        .child("×"),
+                )
                 .into_any_element(),
         );
         rows.push(
             div()
-                .text_size(px(11.0))
-                .text_color(rgb(theme::TEXT_SECONDARY))
-                .child("Enable live lessons. The key is stored as a generic password in your macOS login Keychain (service com.theorybox.teacher) and is never written to the lesson profile or logs.")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::exercise::section_label("OPENCODE GO API KEY"))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child("Enable live lessons. The key is stored as a generic password in your macOS login Keychain (service com.theorybox.teacher) and is never written to the lesson profile or logs."),
+                )
                 .into_any_element(),
         );
         rows.push(
@@ -1793,7 +1826,7 @@ impl TeacherWorkspace {
             div()
                 .text_sm()
                 .text_color(rgb(theme::TEXT_FAINT))
-                .child("glm-5.3")
+                .child(settings::DEFAULT_MODEL)
         } else {
             div().text_sm().text_color(rgb(theme::TEXT)).child(format!(
                 "{}{}",
@@ -2173,23 +2206,42 @@ impl TeacherWorkspace {
         let key_button: AnyElement = {
             let entity = entity.clone();
             let connected = self.backend_label.starts_with("OpenCode");
-            let label = if self.show_credentials {
-                "Close settings"
-            } else if connected {
-                "⚙ Model & Key"
-            } else {
-                "⚙ Connect"
-            };
-            ws_button(
-                "teacher-toggle-credentials".to_string(),
-                label,
-                !connected && !self.show_credentials,
-                false,
-                move |_, _, cx| {
+            let attention = !connected || self.show_credentials;
+            div()
+                .id("teacher-toggle-credentials")
+                .debug_selector(|| "teacher-toggle-credentials".into())
+                .w(px(34.0))
+                .h(px(34.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_lg()
+                .bg(rgb(if attention {
+                    theme::ACCENT_SOFT
+                } else {
+                    theme::SURFACE_RAISED
+                }))
+                .border_1()
+                .border_color(rgb(if attention {
+                    theme::ACCENT
+                } else {
+                    theme::BORDER
+                }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
+                .active(|s| s.opacity(0.85))
+                .text_size(px(16.0))
+                .text_color(rgb(if attention {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::TEXT_SECONDARY
+                }))
+                .on_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.toggle_credentials_panel(cx));
-                },
-            )
-            .into_any_element()
+                })
+                .child("⚙")
+                .into_any_element()
         };
 
         let retained: Vec<&ChatDisplay> = self
@@ -2308,7 +2360,7 @@ impl TeacherWorkspace {
                             )
                             .child(
                                 div()
-                                    .max_w(px(128.0))
+                                    .max_w(px(160.0))
                                     .overflow_hidden()
                                     .text_size(px(10.0))
                                     .text_color(rgb(theme::TEXT_MUTED))

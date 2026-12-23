@@ -1117,8 +1117,11 @@ impl TheoryBox {
                                 div()
                                     .id("sidebar-collapse")
                                     .debug_selector(|| "sidebar-collapse".into())
-                                    .px_2()
-                                    .py(px(2.0))
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .rounded_md()
                                     .bg(rgb(theme::SURFACE_RAISED))
                                     .border_1()
@@ -1126,15 +1129,15 @@ impl TheoryBox {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
                                     .active(|s| s.opacity(0.85))
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
                                     .on_click(move |_, _, cx| {
                                         collapse_entity.update(cx, |this, cx| {
                                             this.toggle_sidebar(cx);
                                         });
                                     })
-                                    .child("‹ Collapse"),
+                                    .child("‹"),
                             )
                     })
                     .children({
@@ -1498,8 +1501,11 @@ impl TheoryBox {
                 div()
                     .id("sidebar-expand")
                     .debug_selector(|| "sidebar-expand".into())
-                    .px_2()
-                    .py_1()
+                    .w(px(36.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded_lg()
                     .bg(rgb(theme::SURFACE_RAISED))
                     .border_1()
@@ -1507,15 +1513,15 @@ impl TheoryBox {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::SURFACE_HOVER)))
                     .active(|s| s.opacity(0.85))
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::TEXT_SECONDARY))
                     .on_click(move |_, _, cx| {
                         expand_entity.update(cx, |this, cx| {
                             this.toggle_sidebar(cx);
                         });
                     })
-                    .child("› Expand"),
+                    .child("›"),
             )
             .child(div().w(px(32.0)).h(px(1.0)).bg(rgb(theme::BORDER)))
             .children(mode_buttons)

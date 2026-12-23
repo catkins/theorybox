@@ -12,7 +12,7 @@ Music theory, note spelling, chord/scale construction, MIDI interpretation, scor
 
 ## Enabling live inference, model selection and credentials
 
-The primary way to provide credentials is **in-app**: open **AI Teacher → ⚙ Connect / ⚙ Model & Key**, paste your OpenCode Go API key and press **Save key** (or `Enter`). The key is stored as a generic password in the user's **macOS login Keychain** via `Security.framework` (`src/teacher/credentials.rs`):
+The primary way to provide credentials is **in-app**: open **AI Teacher → ⚙**, paste your OpenCode Go API key and press **Save key** (or `Enter`). The key is stored as a generic password in the user's **macOS login Keychain** via `Security.framework` (`src/teacher/credentials.rs`):
 
 - service: `com.theorybox.teacher`
 - account: `opencode-api-key`
@@ -23,17 +23,17 @@ The key is never written to `teacher_profile.json`, config files, logs or the tr
 
 ### Model picker
 
-The chat header shows **Model: glm-5.3** (the active model) under the status pill. Open **⚙ Model & Key** to choose a model:
+The chat header shows **Model: deepseek-v4.1-flash** (the active model) under the status pill. Open the **⚙** settings icon to choose a model:
 
-- Quick presets (GLM-5.3 default, GLM-5.4, GLM-5.3 Flash, Claude Haiku 5.5, DeepSeek V4.1 Flash, Qwen3.8 Max, Kimi K3, MiniMax M4) apply immediately and reconnect.
+- Quick presets (DeepSeek V4.1 Flash default, GLM-5.3, GLM-5.4, GLM-5.3 Flash, Claude Haiku 5.5, Qwen3.8 Max, Kimi K3, MiniMax M4) apply immediately and reconnect.
 - Or type any OpenCode Go model id and press **Save model** / `Enter`.
 - Model choice is a non-secret setting stored in `teacher_settings.json` next to the profile (`THEORYBOX_TEACHER_SETTINGS` overrides the path); it never goes into the Keychain or logs.
-- Precedence: saved in-app model → `THEORYBOX_TEACHER_MODEL` environment variable → built-in default `glm-5.3`.
+- Precedence: saved in-app model → `THEORYBOX_TEACHER_MODEL` environment variable → built-in default `deepseek-v4.1-flash`.
 - Saving a key or model reconnects the Rig runtime live without restarting the app (including when a provider was previously unconfigured).
 
 ```sh
 export OPENCODE_API_KEY=...                   # optional fallback when no in-app Keychain key exists
-export THEORYBOX_TEACHER_MODEL=glm-5.3       # optional fallback when no in-app model is saved
+export THEORYBOX_TEACHER_MODEL=deepseek-v4.1-flash  # optional fallback when no in-app model is saved
 cargo run
 ```
 
@@ -42,7 +42,7 @@ Optional configuration:
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `OPENCODE_API_KEY` | — | Optional OpenCode Go fallback credential (in-app Keychain key wins) |
-| `THEORYBOX_TEACHER_MODEL` | `glm-5.3` | Fallback model id when no in-app model is saved |
+| `THEORYBOX_TEACHER_MODEL` | `deepseek-v4.1-flash` | Fallback model id when no in-app model is saved |
 | `THEORYBOX_TEACHER_SETTINGS` | platform data dir | Explicit `teacher_settings.json` path |
 | `THEORYBOX_TEACHER_MAX_TURNS` | `12` | Model-call/turn budget per user prompt (clamped 2–50) |
 | `THEORYBOX_TEACHER_AWAIT_TIMEOUT_SECS` | `300` | Default `await_interaction` wait (clamped 5–900) |
@@ -198,7 +198,7 @@ On startup the runtime loads the profile, reconstructs the surface store and sim
 
 ### Reset and lesson history
 
-The settings panel's **SESSION** section offers two-step confirmation actions:
+The **⚙** settings panel's **SESSION** section offers two-step confirmation actions:
 
 - **Reset lesson & chat** — `RuntimeCommand::ResetSession` archives the current lesson/chat into `LessonArchive` (persisted at `teacher_history.json`, `THEORYBOX_TEACHER_HISTORY` override; capped at 20 lessons), then clears the active surfaces, exercises, results, transcript and model history. Student progress is preserved. Conversation cache key stays stable.
 - **Clear progress history** — `RuntimeCommand::ResetProgress` clears only `StudentProgress` and stored exercise results; the current lesson/chat stays put.
@@ -209,7 +209,7 @@ Resetting/cancelling a running turn aborts it and clears the interaction hub; th
 ## Renderer notes
 
 - Lesson pane and chat pane sit side by side inside the existing main content area; the sidebar gains **AI Teacher** as the first mode.
-- The left sidebar can be collapsed globally from **‹ Collapse** beside the MODE heading. It becomes a 72 px icon rail with **› Expand**, vertical mode icons (plus current MIDI status dot), preserving the active mode and freeing horizontal space for the lesson or any other trainer. The collapsed state persists across mode switches until expanded.
+- The left sidebar can be collapsed globally from the **‹** icon beside the MODE heading. It becomes a 72 px icon rail with a **›** expand icon, vertical mode icons (plus current MIDI status dot), preserving the active mode and freeing horizontal space for the lesson or any other trainer. The collapsed state persists across mode switches until expanded.
 - The lesson pane scrolls independently (`ScrollHandle`), and the chat pane auto-scrolls to the newest message.
 - Chat replies, `Text`, `Callout` and `Feedback` component copy render Markdown natively through GPUI Kit's dark-themed `TextView` — bold/italic, headings, bullet/numbered lists, inline code, fenced code blocks, blockquotes, task lists, tables and safe `http(s)` links. The system prompt encourages concise, scannable Markdown in explanations without over-formatting.
 - Chat input uses a tracked `FocusHandle`; while focused, keystrokes edit text instead of playing piano notes. `Enter` sends, `Escape` (or **⌨ Play on keys**) returns computer keys to the piano. Platform shortcuts such as `⌘Q` are not consumed. `TextInput` surface components share the same focused-input path.

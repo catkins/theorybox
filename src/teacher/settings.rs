@@ -6,17 +6,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_MODEL: &str = "glm-5.3";
+pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 pub const ENV_MODEL: &str = "THEORYBOX_TEACHER_MODEL";
 
 /// Curated active OpenCode Go models shown as quick picks; any valid model id
 /// can still be typed in the model field.
 pub const MODEL_PRESETS: &[(&str, &str)] = &[
-    ("glm-5.3", "GLM-5.3 · default"),
+    ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash · default"),
+    ("glm-5.3", "GLM-5.3"),
     ("glm-5.4", "GLM-5.4"),
     ("glm-5.3-flash", "GLM-5.3 Flash"),
     ("claude-haiku-5-5", "Claude Haiku 5.5"),
-    ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
     ("qwen3.8-max", "Qwen3.8 Max"),
     ("kimi-k3", "Kimi K3"),
     ("minimax-m4", "MiniMax M4"),
@@ -48,7 +48,7 @@ struct SavedSettings {
 pub fn normalize_model(input: &str) -> Result<String, String> {
     let model = input.trim();
     if model.is_empty() {
-        return Err("Enter a model id, for example glm-5.3.".into());
+        return Err("Enter a model id, for example deepseek-v4.1-flash.".into());
     }
     if model.len() > 120 {
         return Err("Model id is too long (max 120 characters).".into());

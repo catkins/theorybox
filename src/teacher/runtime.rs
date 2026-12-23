@@ -399,7 +399,7 @@ struct ToolEnv {
 // ---------------------------------------------------------------------------
 
 /// Build the live OpenCode Go teacher runtime. The model defaults to
-/// `glm-5.3` and can be configured with `THEORYBOX_TEACHER_MODEL`.
+/// `deepseek-v4.1-flash` and can be configured in-app or with `THEORYBOX_TEACHER_MODEL`.
 pub fn spawn_live(config: RuntimeConfig) -> TeacherRuntimeHandle {
     spawn_backend(config, move |shared, hub, sink, config| {
         let model_name = crate::teacher::settings::current_model_info().0;

@@ -1116,8 +1116,8 @@ pub fn run(out_dir: &Path) -> Result<()> {
     )?;
     sim.screenshot("29-teacher-lesson-complete")?;
     sim.check(
-        sim.teacher_read(|t| t.current_model() == "glm-5.3"),
-        "teacher reports the active model (glm-5.3 default for the mock)",
+        sim.teacher_read(|t| t.current_model() == "deepseek-v4.1-flash"),
+        "teacher reports the active model (deepseek-v4.1-flash default for the mock)",
     )?;
 
     // In-app settings panel: Keychain key + model picker + history/reset
