@@ -1045,9 +1045,11 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(2500.0, cx));
     sim.screenshot("24f-teacher-reflection")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(2900.0, cx));
-    sim.screenshot("24g-teacher-practice-row1")?;
+    sim.screenshot("24g-teacher-active-exercise")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(3320.0, cx));
-    sim.screenshot("24h-teacher-practice-row2")?;
+    sim.screenshot("24h-teacher-practice-row1")?;
+    sim.update_teacher(|t, cx| t.sim_scroll_lesson_y(3680.0, cx));
+    sim.screenshot("24i-teacher-practice-row2")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
 
     // Local MIDI feedback: a wrong chord is captured without inference.
@@ -1065,9 +1067,29 @@ pub fn run(out_dir: &Path) -> Result<()> {
         "wrong attempt leaves the exercise pending for a retry",
     )?;
     sim.update_teacher(|t, cx| t.sim_activate_exercise("play-maj7", cx));
-    sim.update_teacher(|t, cx| t.sim_scroll_lesson_bottom(cx));
+    // First capture lays out the expanded active exercise so bounds are known;
+    // the auto-scroll tick then brings it into place.
+    sim.screenshot("25-teacher-local-feedback")?;
+    sim.wait_teacher(2_000, |t| t.sim_lesson_scroll_y() > 1.0)?;
     sim.screenshot("25-teacher-local-feedback")?;
     sim.update_teacher(|t, cx| t.sim_scroll_lesson_top(cx));
+
+    // Rich activity preview (deterministic UI state) showing elapsed time,
+    // model/token usage and tool call history in the thinking bubble.
+    sim.update_teacher(|t, cx| t.sim_preview_activity(cx));
+    sim.check(
+        sim.teacher_read(|t| {
+            let usage = t.token_usage();
+            t.tool_activity_count() == 3
+                && usage.requests == 2
+                && usage.input_tokens == Some(4760)
+                && usage.output_tokens == Some(612)
+                && t.turn_elapsed_ms() >= 6800
+        }),
+        "teacher activity preview exposes tokens, elapsed time and tool calls",
+    )?;
+    sim.screenshot("26a-teacher-activity")?;
+    sim.update_teacher(|t, cx| t.sim_clear_activity_preview(cx));
 
     // End-to-end acceptance flow through the real Rig agent loop with the
     // deterministic mock model. The agent constructs the lesson at runtime.
@@ -1106,7 +1128,25 @@ pub fn run(out_dir: &Path) -> Result<()> {
         }),
         "mock agent constructs the comparison lesson via A2UI tools",
     )?;
+    sim.check(
+        sim.teacher_read(|t| {
+            let usage = t.token_usage();
+            usage.requests >= 1
+                && usage.reported()
+                && usage.input_tokens.unwrap_or(0) > 0
+                && t.tool_activity_count() >= 6
+        }),
+        "agent turn reports token usage and tool activity in telemetry",
+    )?;
     sim.screenshot("27-teacher-agent-lesson")?;
+    // Paint/capture above records exercise bounds; pump the foreground ticker
+    // so the pending auto-scroll brings the active exercise into place.
+    sim.wait_teacher(2_000, |t| t.sim_lesson_scroll_y() > 1.0)?;
+    sim.check(
+        sim.teacher_read(|t| t.sim_lesson_scroll_y() > 1.0),
+        "new interactive exercise auto-scrolls into view",
+    )?;
+    sim.screenshot("27b-teacher-agent-exercise")?;
 
     // Student plays Cmaj7: the app evaluates locally and returns the result.
     sim.play_teacher_chord(&[60, 64, 67, 71], false);
@@ -1145,6 +1185,10 @@ pub fn run(out_dir: &Path) -> Result<()> {
     sim.check(
         sim.teacher_read(|t| t.exercise_status("play-dom7") == Some(ExerciseStatus::Completed)),
         "playing C7 completes the adaptive follow-up exercise",
+    )?;
+    sim.check(
+        sim.teacher_read(|t| t.active_exercise_id() == Some("play-maj3")),
+        "completing an exercise auto-advances to the next pending practice exercise",
     )?;
     sim.check(
         sim.teacher_read(|t| {

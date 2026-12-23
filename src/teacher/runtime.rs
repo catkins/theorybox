@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use rig_agent::agent::MultiTurnStreamItem;
 use rig_agent::tool::{DynamicTool, ToolExecutionError};
 use rig_agent::AgentBuilder;
-use rig_core::completion::GenerationOptions;
+use rig_core::completion::{GenerationOptions, Usage};
 use rig_core::message::Message;
 use rig_core::operation::Completion;
 use rig_core::streaming::{Item, StreamEvent};
@@ -91,6 +91,65 @@ pub enum AgentStatus {
     Error,
 }
 
+/// Aggregated completion-call usage for the current teacher turn. Counters are
+/// `None` until the provider reports them; `requests` counts completed model
+/// calls even when the provider supplied no token numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub requests: u32,
+}
+
+impl TokenUsage {
+    fn add_opt(slot: &mut Option<u64>, value: Option<u64>) {
+        if let Some(value) = value {
+            *slot = Some(slot.unwrap_or(0).saturating_add(value));
+        }
+    }
+
+    fn add_usage(&mut self, usage: &Usage) {
+        self.requests = self.requests.saturating_add(1);
+        Self::add_opt(&mut self.input_tokens, usage.input_tokens);
+        Self::add_opt(&mut self.output_tokens, usage.output_tokens);
+        Self::add_opt(&mut self.total_tokens, usage.total_tokens);
+        Self::add_opt(&mut self.cached_input_tokens, usage.cached_input_tokens);
+        Self::add_opt(&mut self.reasoning_tokens, usage.reasoning_tokens);
+    }
+
+    fn from_usage(usage: &Usage, requests: usize) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            total_tokens: usage.total_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            requests: requests as u32,
+        }
+    }
+
+    pub fn reported(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.total_tokens.is_some()
+            || self.cached_input_tokens.is_some()
+            || self.reasoning_tokens.is_some()
+    }
+
+    pub fn display_total(&self) -> Option<u64> {
+        self.total_tokens
+            .or_else(|| match (self.input_tokens, self.output_tokens) {
+                (Some(input), Some(output)) => Some(input.saturating_add(output)),
+                (Some(input), None) => Some(input),
+                (None, Some(output)) => Some(output),
+                (None, None) => None,
+            })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub transcript: Vec<TranscriptEntry>,
@@ -109,11 +168,20 @@ pub enum AgentEvent {
     TextDelta(String),
     ResetStreaming,
     ToolStarted {
+        call_id: String,
         name: String,
+        label: String,
+        detail: String,
     },
     ToolFinished {
+        call_id: String,
         name: String,
         ok: bool,
+        duration_ms: u64,
+        error: Option<String>,
+    },
+    Usage {
+        usage: TokenUsage,
     },
     Surface(ServerMessage),
     ExerciseStart {
@@ -942,6 +1010,242 @@ fn start_turn(
     }))
 }
 
+fn arg_str<'a>(args: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+fn compact_text(text: &str, max_chars: usize) -> String {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let mut out: String = compact.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn summarize_exercise_spec(spec: &Value) -> String {
+    let Some(obj) = spec.as_object() else {
+        return "exercise".into();
+    };
+    let kind = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("exercise");
+    let s = |key: &str| obj.get(key).and_then(Value::as_str);
+    match kind {
+        "chord" => {
+            let root = s("root").unwrap_or("?");
+            let quality = s("quality").unwrap_or("");
+            let inv = obj
+                .get("inversion")
+                .and_then(Value::as_u64)
+                .filter(|i| *i > 0)
+                .map(|i| format!(" · inv {}", i + 1))
+                .unwrap_or_default();
+            format!("chord {root}{quality}{inv}")
+        }
+        "scale" => format!(
+            "scale {} {}",
+            s("root").unwrap_or("?"),
+            s("scale").unwrap_or("")
+        ),
+        "interval" => format!(
+            "interval {} {} {}",
+            s("interval").unwrap_or("?"),
+            s("direction").unwrap_or("above"),
+            s("root").unwrap_or("?")
+        ),
+        "progression" => format!(
+            "progression {} {}",
+            s("key").unwrap_or("?"),
+            s("progression").unwrap_or("built-in")
+        ),
+        "ear_training" => format!(
+            "ear training {} {}",
+            s("kind").unwrap_or("?"),
+            s("target").unwrap_or("")
+        ),
+        _ => kind.to_string(),
+    }
+}
+
+fn describe_tool_call(
+    name: &str,
+    args: &serde_json::Map<String, Value>,
+    invalid_arguments: Option<&str>,
+) -> (String, String) {
+    let some_str = |key: &str| arg_str(args, key).unwrap_or("").to_string();
+    let surface = some_str("surfaceId");
+    match name {
+        "create_surface" => (
+            "Creating the lesson surface".into(),
+            if surface.is_empty() {
+                "new surface".into()
+            } else {
+                format!("surface {surface}")
+            },
+        ),
+        "update_components" => {
+            let count = args
+                .get("components")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            (
+                "Building lesson components".into(),
+                if surface.is_empty() {
+                    format!("{count} component{}", if count == 1 { "" } else { "s" })
+                } else {
+                    format!(
+                        "{count} component{} on {surface}",
+                        if count == 1 { "" } else { "s" }
+                    )
+                },
+            )
+        }
+        "update_data_model" => {
+            let path = arg_str(args, "path").unwrap_or("/");
+            (
+                "Updating the lesson feedback".into(),
+                format!(
+                    "{path}{}",
+                    if surface.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" on {surface}")
+                    }
+                ),
+            )
+        }
+        "delete_surface" => (
+            "Clearing a lesson surface".into(),
+            if surface.is_empty() {
+                "surface".into()
+            } else {
+                surface
+            },
+        ),
+        "start_exercise" => {
+            let exercise_id = some_str("exerciseId");
+            let spec = args
+                .get("spec")
+                .map(summarize_exercise_spec)
+                .unwrap_or_else(|| "exercise".into());
+            (
+                "Setting up an exercise".into(),
+                if exercise_id.is_empty() {
+                    spec
+                } else {
+                    format!("{spec} · {exercise_id}")
+                },
+            )
+        }
+        "await_interaction" => {
+            let exercise_id = some_str("exerciseId");
+            let timeout = args.get("timeoutSecs").and_then(Value::as_u64);
+            let detail = match (exercise_id.is_empty(), timeout) {
+                (false, Some(t)) => format!("{exercise_id} · up to {t}s"),
+                (false, None) => exercise_id,
+                (true, Some(t)) => format!("surface interaction · up to {t}s"),
+                (true, None) => "listening for your answer".into(),
+            };
+            ("Waiting for your answer".into(), detail)
+        }
+        "play_music" => {
+            let notes = args
+                .get("notes")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let chords = args
+                .get("chords")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let step_ms = args
+                .get("stepMs")
+                .and_then(Value::as_u64)
+                .or_else(|| {
+                    args.get("stepSecs")
+                        .and_then(Value::as_f64)
+                        .map(|s| (s * 1000.0).round() as u64)
+                })
+                .unwrap_or(700);
+            let detail = if args.get("progression").is_some() {
+                format!("progression demo · {step_ms} ms")
+            } else if chords > 0 {
+                format!(
+                    "{chords} chord{} · {step_ms} ms",
+                    if chords == 1 { "" } else { "s" }
+                )
+            } else if notes > 0 {
+                format!(
+                    "{notes} note{} · {step_ms} ms",
+                    if notes == 1 { "" } else { "s" }
+                )
+            } else {
+                "audio demo".into()
+            };
+            ("Preparing an audio demo".into(), detail)
+        }
+        "query_theory" => {
+            let kind = some_str("kind");
+            let parts: Vec<String> = [
+                "root",
+                "key",
+                "quality",
+                "scale",
+                "mode",
+                "interval",
+                "direction",
+                "progression",
+            ]
+            .iter()
+            .filter_map(|key| arg_str(args, key).map(str::to_string))
+            .collect();
+            let detail = if parts.is_empty() {
+                kind
+            } else {
+                format!("{kind} · {}", parts.join(" "))
+            };
+            ("Checking music theory".into(), detail)
+        }
+        "get_exercise_results" => ("Reviewing exercise results".into(), some_str("exerciseId")),
+        "get_student_progress" => (
+            "Reviewing your progress".into(),
+            "strengths & recurring mistakes".into(),
+        ),
+        other => {
+            let detail = if let Some(invalid) = invalid_arguments {
+                compact_text(invalid, 60)
+            } else {
+                compact_text(&Value::Object(args.clone()).to_string(), 60)
+            };
+            (format!("Using {other}"), detail)
+        }
+    }
+}
+
+fn tool_result_error_text(tool_result: &rig_core::message::ToolResult) -> Option<String> {
+    if !tool_result.is_error {
+        return None;
+    }
+    let text = tool_result
+        .content
+        .iter()
+        .map(|content| content.to_text("[image]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let compact = compact_text(&text, 140);
+    Some(if compact.is_empty() {
+        "tool call failed".into()
+    } else {
+        compact
+    })
+}
+
 async fn stream_turn(
     agent: rig_agent::Agent,
     user_text: String,
@@ -959,6 +1263,9 @@ async fn stream_turn(
         .stream();
     let mut streamed = String::new();
     let mut final_response = None;
+    let mut token_usage = TokenUsage::default();
+    let mut tool_started: std::collections::HashMap<String, Instant> =
+        std::collections::HashMap::new();
     while let Some(item) = stream.next().await {
         match item {
             Ok(MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
@@ -969,15 +1276,38 @@ async fn stream_turn(
                 sink.emit(AgentEvent::TextDelta(text));
             }
             Ok(MultiTurnStreamItem::StreamAssistantItem(_)) => {}
+            Ok(MultiTurnStreamItem::CompletionCall(call)) => {
+                token_usage.add_usage(&call.usage);
+                sink.emit(AgentEvent::Usage { usage: token_usage });
+            }
             Ok(MultiTurnStreamItem::ToolExecutionStarted { tool_call, .. }) => {
+                let call_id = tool_call.id.to_string();
+                let name = tool_call.function.name.to_string();
+                let (label, detail) = describe_tool_call(
+                    &name,
+                    &tool_call.function.arguments,
+                    tool_call.function.invalid_arguments.as_deref(),
+                );
+                tool_started.insert(call_id.clone(), Instant::now());
                 sink.emit(AgentEvent::ToolStarted {
-                    name: tool_call.function.name.to_string(),
+                    call_id,
+                    name,
+                    label,
+                    detail,
                 });
             }
             Ok(MultiTurnStreamItem::ToolResult { tool_result, .. }) => {
+                let call_id = tool_result.call.to_string();
+                let duration_ms = tool_started
+                    .remove(&call_id)
+                    .map(|started| started.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
                 sink.emit(AgentEvent::ToolFinished {
+                    call_id,
                     name: tool_result.name.to_string(),
                     ok: !tool_result.is_error,
+                    duration_ms,
+                    error: tool_result_error_text(&tool_result),
                 });
             }
             Ok(MultiTurnStreamItem::ModelTurnRetried { .. }) => {
@@ -1005,6 +1335,16 @@ async fn stream_turn(
         }
     }
     if let Some(response) = final_response {
+        let final_usage = TokenUsage::from_usage(
+            &response.usage(),
+            response.requests().max(token_usage.requests as usize),
+        );
+        token_usage = if final_usage.reported() || final_usage.requests > 0 {
+            final_usage
+        } else {
+            token_usage
+        };
+        sink.emit(AgentEvent::Usage { usage: token_usage });
         let final_text = response.output();
         if streamed.is_empty() && !final_text.trim().is_empty() {
             streamed = final_text.clone();
@@ -1881,7 +2221,12 @@ pub mod mock {
                 MockStreamEvent::tool_call(format!("call_{name}_{i}"), name, args)
             })
             .collect();
-        events.push(MockStreamEvent::final_response_with_default_usage());
+        events.push(MockStreamEvent::final_response(
+            Usage::new()
+                .input_tokens(1240)
+                .output_tokens(180)
+                .total_tokens(1420),
+        ));
         events
     }
 
@@ -1896,7 +2241,12 @@ pub mod mock {
         } else {
             events.push(MockStreamEvent::text(text));
         }
-        events.push(MockStreamEvent::final_response_with_default_usage());
+        events.push(MockStreamEvent::final_response(
+            Usage::new()
+                .input_tokens(820)
+                .output_tokens(140)
+                .total_tokens(960),
+        ));
         events
     }
 }
@@ -2064,9 +2414,19 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, AgentEvent::PlayMusic { blocks, .. } if blocks.len() == 2)));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::ToolStarted { name } if name == "await_interaction")));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolStarted { name, label, detail, .. }
+                if name == "create_surface" && label.contains("Creating") && detail.contains("lesson-1")
+        )));
+        assert!(events.iter().any(
+            |e| matches!(e, AgentEvent::ToolStarted { name, .. } if name == "await_interaction")
+        ));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Usage { usage }
+                if usage.requests >= 1 && usage.reported() && usage.input_tokens.unwrap_or(0) > 0
+        )));
 
         // Simulate the student completing the local exercise with a wrong
         // first attempt. Only the semantic result is sent to the agent.
@@ -2085,7 +2445,7 @@ mod tests {
             })
             .collect();
         assert!(text.contains("major seventh chord"), "text was {text:?}");
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: true } if name == "await_interaction")));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: true, .. } if name == "await_interaction")));
 
         // Give the runtime a moment to finish saving, then query progress through
         // a fresh turn? Instead check that the result was recorded via a direct tool-free
@@ -2133,8 +2493,8 @@ mod tests {
         let events = recv_until(&handle, Duration::from_secs(5), |e| {
             matches!(e, AgentEvent::TurnCompleted)
         });
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: false } if name == "update_components")));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: true } if name == "update_components")));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: false, .. } if name == "update_components")));
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolFinished { name, ok: true, .. } if name == "update_components")));
         let surface_updates: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -2363,6 +2723,40 @@ mod tests {
             .collect();
         assert!(text.contains("OPENCODE_API_KEY"));
         handle.shutdown();
+    }
+
+    #[test]
+    fn tool_activity_descriptions_and_token_usage_are_structured() {
+        let mut args = serde_json::Map::new();
+        args.insert("surfaceId".into(), json!("lesson-1"));
+        args.insert("components".into(), json!([{"id":"root"}, {"id":"title"}]));
+        let (label, detail) = describe_tool_call("update_components", &args, None);
+        assert_eq!(label, "Building lesson components");
+        assert_eq!(detail, "2 components on lesson-1");
+
+        let mut args = serde_json::Map::new();
+        args.insert("exerciseId".into(), json!("play-maj7"));
+        args.insert(
+            "spec".into(),
+            json!({"type":"chord","root":"C","quality":"maj7"}),
+        );
+        let (label, detail) = describe_tool_call("start_exercise", &args, None);
+        assert_eq!(label, "Setting up an exercise");
+        assert_eq!(detail, "chord Cmaj7 · play-maj7");
+
+        let mut usage = TokenUsage::default();
+        usage.add_usage(
+            &Usage::new()
+                .input_tokens(120)
+                .output_tokens(30)
+                .cached_input_tokens(40),
+        );
+        usage.add_usage(&Usage::new().input_tokens(80).output_tokens(20));
+        assert_eq!(usage.requests, 2);
+        assert_eq!(usage.input_tokens, Some(200));
+        assert_eq!(usage.output_tokens, Some(50));
+        assert_eq!(usage.cached_input_tokens, Some(40));
+        assert_eq!(usage.display_total(), Some(250));
     }
 
     #[test]

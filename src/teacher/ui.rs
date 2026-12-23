@@ -6,14 +6,17 @@
 //! exercise engine. All widget interactions are handled locally; only
 //! meaningful student events are sent to the runtime.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView as MarkdownView;
 use gpui_kit::{
-    div, prelude::*, px, relative, rgb, AnyElement, App, ClickEvent, Context, ElementId,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, ScrollHandle, SharedString, Window,
+    canvas, div, prelude::*, px, relative, rgb, AnyElement, App, Bounds, ClickEvent, Context,
+    ElementId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::audio;
@@ -33,7 +36,7 @@ use crate::teacher::protocol::{
     SurfaceStore,
 };
 use crate::teacher::runtime::{
-    AgentEvent, AgentStatus, RuntimeCommand, StudentEvent, TeacherRuntimeHandle,
+    AgentEvent, AgentStatus, RuntimeCommand, StudentEvent, TeacherRuntimeHandle, TokenUsage,
 };
 use crate::teacher::settings::{self, ModelSource};
 use crate::theme;
@@ -73,6 +76,24 @@ struct ExerciseEntry {
     quick_feedback: Option<QuickFeedback>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolStatus {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+struct ToolActivity {
+    call_id: String,
+    name: String,
+    label: String,
+    detail: String,
+    status: ToolStatus,
+    duration_ms: Option<u64>,
+    error: Option<String>,
+}
+
 pub struct TeacherWorkspace {
     runtime: TeacherRuntimeHandle,
     surfaces: SurfaceStore,
@@ -83,6 +104,13 @@ pub struct TeacherWorkspace {
     status: AgentStatus,
     busy: bool,
     active_tool: Option<String>,
+    token_usage: TokenUsage,
+    tool_activity: Vec<ToolActivity>,
+    work_started_at: Option<Instant>,
+    work_elapsed_base: Duration,
+    pending_scroll_target: Option<String>,
+    exercise_order: Vec<String>,
+    exercise_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     chat_input: String,
     input_focus: FocusHandle,
     lesson_focus: FocusHandle,
@@ -125,6 +153,13 @@ impl TeacherWorkspace {
             status: AgentStatus::Idle,
             busy: false,
             active_tool: None,
+            token_usage: TokenUsage::default(),
+            tool_activity: Vec::new(),
+            work_started_at: None,
+            work_elapsed_base: Duration::ZERO,
+            pending_scroll_target: None,
+            exercise_order: Vec::new(),
+            exercise_bounds: Rc::new(RefCell::new(HashMap::new())),
             chat_input: String::new(),
             input_focus,
             lesson_focus,
@@ -176,23 +211,51 @@ impl TeacherWorkspace {
     pub fn pump_runtime(&mut self, cx: &mut Context<Self>) -> bool {
         let mut any = false;
         while let Some(event) = self.runtime.try_recv() {
-            self.apply_event(event);
+            self.apply_event(event, cx);
             any = true;
         }
         let animating = self.status == AgentStatus::Thinking;
         if animating {
             self.thinking_phase = self.thinking_phase.wrapping_add(1);
         }
-        if any || animating {
+        let scrolled = self.maybe_scroll_to_pending(cx);
+        if any || animating || scrolled {
             if any {
                 self.chat_scroll.scroll_to_bottom();
             }
             cx.notify();
         }
-        any
+        any || scrolled
     }
 
-    fn apply_event(&mut self, event: AgentEvent) {
+    fn reset_telemetry(&mut self) {
+        self.token_usage = TokenUsage::default();
+        self.tool_activity.clear();
+        self.work_elapsed_base = Duration::ZERO;
+        self.work_started_at = None;
+    }
+
+    fn start_work_timer(&mut self) {
+        if self.work_started_at.is_none() {
+            self.work_started_at = Some(Instant::now());
+        }
+    }
+
+    fn pause_work_timer(&mut self) {
+        if let Some(started) = self.work_started_at.take() {
+            self.work_elapsed_base += started.elapsed();
+        }
+    }
+
+    fn work_elapsed(&self) -> Duration {
+        self.work_elapsed_base
+            + self
+                .work_started_at
+                .map(|started| started.elapsed())
+                .unwrap_or_default()
+    }
+
+    fn apply_event(&mut self, event: AgentEvent, _cx: &mut Context<Self>) {
         match event {
             AgentEvent::Snapshot(snapshot) => {
                 self.backend_label = snapshot.backend;
@@ -209,17 +272,34 @@ impl TeacherWorkspace {
                         streaming: false,
                     })
                     .collect();
+                self.reset_telemetry();
+                self.pending_scroll_target = None;
+                self.exercise_bounds.borrow_mut().clear();
                 self.sync_exercises_from_surfaces();
                 self.lesson_scroll
                     .set_offset(gpui_kit::point(px(0.0), px(0.0)));
                 self.chat_scroll.scroll_to_bottom();
             }
-            AgentEvent::Status(status) => self.status = status,
+            AgentEvent::Status(status) => {
+                match status {
+                    AgentStatus::Thinking => {
+                        if self.busy {
+                            self.start_work_timer();
+                        }
+                    }
+                    AgentStatus::WaitingForStudent | AgentStatus::Idle | AgentStatus::Error => {
+                        self.pause_work_timer();
+                    }
+                }
+                self.status = status;
+            }
             AgentEvent::TurnStarted => {
                 self.busy = true;
                 self.status = AgentStatus::Thinking;
                 self.active_tool = None;
                 self.thinking_phase = 0;
+                self.reset_telemetry();
+                self.start_work_timer();
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
@@ -244,7 +324,12 @@ impl TeacherWorkspace {
                     }
                 }
             }
-            AgentEvent::ToolStarted { name } => {
+            AgentEvent::ToolStarted {
+                call_id,
+                name,
+                label,
+                detail,
+            } => {
                 if let Some(last) = self.transcript.last_mut() {
                     if last.role == TranscriptRole::Assistant
                         && last.streaming
@@ -254,15 +339,69 @@ impl TeacherWorkspace {
                         last.text.push_str("\n\n");
                     }
                 }
+                if let Some(existing) = self
+                    .tool_activity
+                    .iter_mut()
+                    .find(|activity| activity.call_id == call_id)
+                {
+                    existing.name = name.clone();
+                    existing.label = label;
+                    existing.detail = detail;
+                    existing.status = ToolStatus::Running;
+                    existing.duration_ms = None;
+                    existing.error = None;
+                } else {
+                    self.tool_activity.push(ToolActivity {
+                        call_id,
+                        name: name.clone(),
+                        label,
+                        detail,
+                        status: ToolStatus::Running,
+                        duration_ms: None,
+                        error: None,
+                    });
+                    if self.tool_activity.len() > 12 {
+                        let excess = self.tool_activity.len() - 12;
+                        self.tool_activity.drain(0..excess);
+                    }
+                }
                 self.active_tool = Some(name);
                 if self.status != AgentStatus::WaitingForStudent {
                     self.status = AgentStatus::Thinking;
+                    self.start_work_timer();
                 }
             }
-            AgentEvent::ToolFinished { name, .. } => {
+            AgentEvent::ToolFinished {
+                call_id,
+                name,
+                ok,
+                duration_ms,
+                error,
+            } => {
+                let index = self
+                    .tool_activity
+                    .iter()
+                    .rposition(|activity| activity.call_id == call_id)
+                    .or_else(|| {
+                        self.tool_activity.iter().rposition(|activity| {
+                            activity.name == name && activity.status == ToolStatus::Running
+                        })
+                    });
+                if let Some(activity) = index.and_then(|i| self.tool_activity.get_mut(i)) {
+                    activity.status = if ok {
+                        ToolStatus::Done
+                    } else {
+                        ToolStatus::Failed
+                    };
+                    activity.duration_ms = Some(duration_ms);
+                    activity.error = error;
+                }
                 if self.active_tool.as_deref() == Some(name.as_str()) {
                     self.active_tool = None;
                 }
+            }
+            AgentEvent::Usage { usage } => {
+                self.token_usage = usage;
             }
             AgentEvent::Surface(message) => {
                 if let Err(err) = self.surfaces.apply(&message) {
@@ -272,7 +411,9 @@ impl TeacherWorkspace {
                         streaming: false,
                     });
                 } else {
+                    self.exercise_bounds.borrow_mut().clear();
                     self.sync_exercises_from_surfaces();
+                    self.reconcile_active_exercise_after_update();
                 }
             }
             AgentEvent::ExerciseStart {
@@ -311,6 +452,7 @@ impl TeacherWorkspace {
                     created = true;
                 }
                 self.active_exercise = Some(exercise_id.clone());
+                self.schedule_scroll_to_exercise(&exercise_id);
                 if created {
                     let audio = self
                         .exercises
@@ -338,6 +480,12 @@ impl TeacherWorkspace {
                 self.busy = false;
                 self.status = AgentStatus::Idle;
                 self.active_tool = None;
+                self.pause_work_timer();
+                for activity in &mut self.tool_activity {
+                    if activity.status == ToolStatus::Running {
+                        activity.status = ToolStatus::Done;
+                    }
+                }
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
@@ -346,6 +494,13 @@ impl TeacherWorkspace {
                 self.busy = false;
                 self.status = AgentStatus::Error;
                 self.active_tool = None;
+                self.pause_work_timer();
+                for activity in &mut self.tool_activity {
+                    if activity.status == ToolStatus::Running {
+                        activity.status = ToolStatus::Failed;
+                        activity.error = Some(message.clone());
+                    }
+                }
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
@@ -359,6 +514,13 @@ impl TeacherWorkspace {
                 self.busy = false;
                 self.status = AgentStatus::Idle;
                 self.active_tool = None;
+                self.pause_work_timer();
+                for activity in &mut self.tool_activity {
+                    if activity.status == ToolStatus::Running {
+                        activity.status = ToolStatus::Failed;
+                        activity.error = Some("cancelled".into());
+                    }
+                }
                 for message in &mut self.transcript {
                     message.streaming = false;
                 }
@@ -376,13 +538,122 @@ impl TeacherWorkspace {
 
     // ---- Exercise reconciliation + local evaluation ----
 
+    fn schedule_scroll_to_exercise(&mut self, exercise_id: &str) {
+        let component_id = self
+            .exercises
+            .get(exercise_id)
+            .and_then(|entry| entry.component_id.clone())
+            .unwrap_or_else(|| exercise_id.to_string());
+        self.pending_scroll_target = Some(component_id);
+        self.exercise_bounds.borrow_mut().clear();
+    }
+
+    fn maybe_scroll_to_pending(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.pending_scroll_target.clone() else {
+            return false;
+        };
+        let Some(target_bounds) = self.exercise_bounds.borrow().get(&target).cloned() else {
+            return false;
+        };
+        let scroll_bounds = self.lesson_scroll.bounds();
+        if scroll_bounds.size.width.as_f32() <= 0.0 || scroll_bounds.size.height.as_f32() <= 0.0 {
+            return false;
+        }
+        let offset = self.lesson_scroll.offset();
+        let visible_top = scroll_bounds.top() + px(16.0);
+        let visible_bottom = scroll_bounds.bottom() - px(48.0);
+        if target_bounds.top() >= visible_top && target_bounds.top() <= visible_bottom {
+            self.pending_scroll_target = None;
+            return false;
+        }
+        let content_top = target_bounds.top().as_f32() - offset.y.as_f32();
+        let desired_offset = visible_top.as_f32() - content_top;
+        let max_scroll = self.lesson_scroll.max_offset().y.as_f32();
+        let clamped = desired_offset.clamp(-max_scroll, 0.0);
+        self.pending_scroll_target = None;
+        if (clamped - offset.y.as_f32()).abs() > 0.5 {
+            self.lesson_scroll
+                .set_offset(gpui_kit::point(offset.x, px(clamped)));
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn next_pending_exercise_after(&self, current_id: &str) -> Option<String> {
+        let start = self
+            .exercise_order
+            .iter()
+            .position(|key| key == current_id)
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        self.exercise_order
+            .iter()
+            .skip(start)
+            .find(|key| {
+                self.exercises
+                    .get(*key)
+                    .map(|entry| entry.exercise.status() == ExerciseStatus::Pending)
+                    .unwrap_or(false)
+            })
+            .cloned()
+    }
+
+    fn advance_after_exercise(&mut self, exercise_id: &str) {
+        if self.active_exercise.as_deref() != Some(exercise_id) {
+            return;
+        }
+        if let Some(next) = self.next_pending_exercise_after(exercise_id) {
+            self.active_exercise = Some(next.clone());
+            self.schedule_scroll_to_exercise(&next);
+        }
+    }
+
+    fn reconcile_active_exercise_after_update(&mut self) {
+        let Some(active) = self.active_exercise.clone() else {
+            return;
+        };
+        let needs_advance = self
+            .exercises
+            .get(&active)
+            .map(|entry| entry.exercise.status() != ExerciseStatus::Pending)
+            .unwrap_or(true);
+        if !needs_advance {
+            return;
+        }
+        if let Some(next) = self.next_pending_exercise_after(&active) {
+            self.active_exercise = Some(next.clone());
+            self.schedule_scroll_to_exercise(&next);
+        }
+    }
+
+    fn track_exercise_bounds(&self, component_id: String, child: AnyElement) -> AnyElement {
+        let bounds_map = self.exercise_bounds.clone();
+        let key = component_id;
+        div()
+            .relative()
+            .child(child)
+            .child(div().absolute().top_0().left_0().size_full().child(canvas(
+                move |bounds, _window, _cx| {
+                    bounds_map.borrow_mut().insert(key.clone(), bounds);
+                    bounds
+                },
+                |_bounds, _state, _window, _cx| {},
+            )))
+            .into_any_element()
+    }
+
     fn sync_exercises_from_surfaces(&mut self) {
         let Some(surface) = self.surfaces.active().cloned() else {
             return;
         };
         let mut referenced_component_ids: HashSet<String> = HashSet::new();
         let mut ordered_keys: Vec<String> = Vec::new();
-        for component in &surface.components {
+        let traversal = surface_component_order(&surface);
+        for component_id in traversal {
+            let Some(component) = surface.component(&component_id) else {
+                continue;
+            };
             let Some(spec) = spec_from_component(component) else {
                 continue;
             };
@@ -434,6 +705,7 @@ impl TeacherWorkspace {
             }
             ordered_keys.push(key);
         }
+        self.exercise_order = ordered_keys.clone();
         // Drop non-active, still-pending exercises whose components disappeared;
         // keep completed/skipped history so result cards and tests can inspect it.
         let active = self.active_exercise.clone();
@@ -516,6 +788,9 @@ impl TeacherWorkspace {
         if let Some(result) = result_to_send {
             self.runtime
                 .send_student(StudentEvent::ExerciseResult { result });
+            if let Some(active) = self.active_exercise.clone() {
+                self.advance_after_exercise(&active);
+            }
         } else if let Some(result) = attempt_to_send {
             self.runtime
                 .send_student(StudentEvent::ExerciseAttempt { result });
@@ -530,6 +805,7 @@ impl TeacherWorkspace {
     fn activate_exercise(&mut self, exercise_id: &str, cx: &mut Context<Self>) {
         if self.exercises.contains_key(exercise_id) {
             self.active_exercise = Some(exercise_id.to_string());
+            self.schedule_scroll_to_exercise(exercise_id);
             cx.notify();
         }
     }
@@ -549,6 +825,7 @@ impl TeacherWorkspace {
             entry.last_attempt_mistakes = 0;
             entry.quick_feedback = None;
             self.active_exercise = Some(exercise_id.to_string());
+            self.schedule_scroll_to_exercise(exercise_id);
             cx.notify();
         }
     }
@@ -566,6 +843,7 @@ impl TeacherWorkspace {
         if let Some(result) = result {
             self.runtime
                 .send_student(StudentEvent::ExerciseResult { result });
+            self.advance_after_exercise(exercise_id);
         }
         cx.notify();
     }
@@ -588,6 +866,7 @@ impl TeacherWorkspace {
         if let Some(result) = result {
             self.runtime
                 .send_student(StudentEvent::ExerciseResult { result });
+            self.advance_after_exercise(exercise_id);
         } else if let Some(result) = attempt {
             self.runtime
                 .send_student(StudentEvent::ExerciseAttempt { result });
@@ -625,6 +904,8 @@ impl TeacherWorkspace {
         self.status = AgentStatus::Thinking;
         self.active_tool = None;
         self.thinking_phase = 0;
+        self.reset_telemetry();
+        self.start_work_timer();
         self.runtime.send_message(text);
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
@@ -1067,6 +1348,8 @@ impl TeacherWorkspace {
         self.status = AgentStatus::Idle;
         self.active_tool = None;
         self.thinking_phase = 0;
+        self.reset_telemetry();
+        self.pending_scroll_target = None;
         self.runtime.send(RuntimeCommand::ResetSession);
         cx.notify();
     }
@@ -1087,6 +1370,8 @@ impl TeacherWorkspace {
         self.status = AgentStatus::Idle;
         self.active_tool = None;
         self.thinking_phase = 0;
+        self.reset_telemetry();
+        self.pending_scroll_target = None;
         self.runtime.send(RuntimeCommand::ResetProgress);
         cx.notify();
     }
@@ -1101,6 +1386,8 @@ impl TeacherWorkspace {
         self.status = AgentStatus::Idle;
         self.active_tool = None;
         self.thinking_phase = 0;
+        self.reset_telemetry();
+        self.pending_scroll_target = None;
         self.runtime.send(RuntimeCommand::ResumeLesson {
             lesson_id: lesson_id.to_string(),
         });
@@ -1144,6 +1431,9 @@ impl TeacherWorkspace {
         self.status = AgentStatus::Idle;
         self.active_tool = None;
         self.thinking_phase = 0;
+        self.reset_telemetry();
+        self.pending_scroll_target = None;
+        self.exercise_bounds.borrow_mut().clear();
         self.backend_label = "Connecting…".into();
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
@@ -1153,6 +1443,84 @@ impl TeacherWorkspace {
 
     pub fn sim_send_message(&mut self, text: &str, cx: &mut Context<Self>) {
         self.send_message_text(text, cx);
+    }
+
+    pub fn sim_apply_agent_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        self.apply_event(event, cx);
+        cx.notify();
+    }
+
+    pub fn sim_preview_activity(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.status = AgentStatus::Thinking;
+        self.active_tool = Some("update_components".into());
+        self.thinking_phase = 17;
+        self.work_elapsed_base = Duration::from_millis(6800);
+        self.work_started_at = Some(Instant::now());
+        self.token_usage = TokenUsage {
+            input_tokens: Some(4760),
+            output_tokens: Some(612),
+            total_tokens: Some(5372),
+            cached_input_tokens: Some(2048),
+            reasoning_tokens: None,
+            requests: 2,
+        };
+        self.tool_activity = vec![
+            ToolActivity {
+                call_id: "preview-create".into(),
+                name: "create_surface".into(),
+                label: "Creating the lesson surface".into(),
+                detail: "surface lesson-maj7-dom7".into(),
+                status: ToolStatus::Done,
+                duration_ms: Some(12),
+                error: None,
+            },
+            ToolActivity {
+                call_id: "preview-theory".into(),
+                name: "query_theory".into(),
+                label: "Checking music theory".into(),
+                detail: "chord · C maj7".into(),
+                status: ToolStatus::Done,
+                duration_ms: Some(24),
+                error: None,
+            },
+            ToolActivity {
+                call_id: "preview-components".into(),
+                name: "update_components".into(),
+                label: "Building lesson components".into(),
+                detail: "16 components on lesson-maj7-dom7".into(),
+                status: ToolStatus::Running,
+                duration_ms: None,
+                error: None,
+            },
+        ];
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    pub fn sim_clear_activity_preview(&mut self, cx: &mut Context<Self>) {
+        self.reset_telemetry();
+        self.busy = false;
+        self.status = AgentStatus::Idle;
+        self.active_tool = None;
+        self.thinking_phase = 0;
+        cx.notify();
+    }
+
+    pub fn token_usage(&self) -> TokenUsage {
+        self.token_usage
+    }
+
+    pub fn tool_activity_count(&self) -> usize {
+        self.tool_activity.len()
+    }
+
+    pub fn turn_elapsed_ms(&self) -> u64 {
+        self.work_elapsed().as_millis() as u64
+    }
+
+    pub fn sim_lesson_scroll_y(&self) -> f32 {
+        -self.lesson_scroll.offset().y.as_f32()
     }
 
     pub fn sim_activate_exercise(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1357,6 +1725,12 @@ impl TeacherWorkspace {
                 theme::DANGER,
             ),
         };
+        let status_text = if self.status == AgentStatus::Thinking && self.busy {
+            format!("Thinking… {}", format_elapsed(self.work_elapsed()))
+        } else {
+            status_label.0.to_string()
+        };
+        let header_model = format!("Model: {}", self.current_model);
         let gear_entity = entity.clone();
         let connected = self.backend_label.starts_with("OpenCode");
         let attention = !connected || self.show_credentials;
@@ -1489,7 +1863,7 @@ impl TeacherWorkspace {
                                                 FontWeight::MEDIUM
                                             })
                                             .text_color(rgb(status_label.4))
-                                            .child(status_label.0),
+                                            .child(status_text),
                                     ),
                             )
                             .child(
@@ -1498,7 +1872,7 @@ impl TeacherWorkspace {
                                     .overflow_hidden()
                                     .text_size(px(10.0))
                                     .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(format!("Model: {}", self.current_model)),
+                                    .child(header_model),
                             ),
                     )
                     .child(
@@ -1561,10 +1935,11 @@ impl TeacherWorkspace {
                 if let Some(active) = self.active_exercise.clone() {
                     let rendered = self.exercise_is_rendered_in(&surface, &active);
                     if !rendered {
+                        let rendered = self.render_exercise_by_id(&active, None, None, cx);
                         children.push(
                             div()
                                 .mt(px(12.0))
-                                .child(self.render_exercise_by_id(&active, None, None, cx))
+                                .child(self.track_exercise_bounds(active.clone(), rendered))
                                 .into_any_element(),
                         );
                     }
@@ -2463,12 +2838,22 @@ impl TeacherWorkspace {
                 self.thinking_phase,
                 self.active_tool.as_deref(),
                 writing,
+                self.work_elapsed(),
+                self.token_usage,
+                &self.tool_activity,
             ));
         }
 
         let status_line: Option<AnyElement> = if self.status == AgentStatus::WaitingForStudent {
+            let metrics = waiting_metrics(
+                self.token_usage,
+                self.tool_activity.len(),
+                self.work_elapsed(),
+            );
             Some(
                 div()
+                    .id("teacher-waiting-status")
+                    .debug_selector(|| "teacher-waiting-status".into())
                     .mx_4()
                     .mb_2()
                     .px_3()
@@ -2477,12 +2862,31 @@ impl TeacherWorkspace {
                     .bg(rgb(theme::SURFACE_RAISED))
                     .border_1()
                     .border_color(rgb(theme::WARNING))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::WARNING))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
-                        "Waiting for your answer — play on the keyboard, on-screen piano or MIDI.",
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::WARNING))
+                            .child(
+                                "Waiting for your answer — play on the keyboard, on-screen piano or MIDI.",
+                            ),
                     )
+                    .when(!metrics.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.0))
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(metrics),
+                        )
+                    })
                     .into_any_element(),
             )
         } else {
@@ -4225,7 +4629,9 @@ impl TeacherWorkspace {
                     .then(|| ex_ref.clone())
                     .or_else(|| self.find_exercise_key_for_component(&component.id))
                     .unwrap_or(ex_ref);
-                self.render_exercise_by_id(&key, Some(&component.id), Some(surface_id), cx)
+                let rendered =
+                    self.render_exercise_by_id(&key, Some(&component.id), Some(surface_id), cx);
+                self.track_exercise_bounds(component.id.clone(), rendered)
             }
             Playback {
                 label,
@@ -4796,6 +5202,35 @@ fn audio_play_button(
         .into_any_element()
 }
 
+fn surface_component_order(surface: &Surface) -> Vec<String> {
+    fn walk(surface: &Surface, id: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+        if !seen.insert(id.to_string()) {
+            return;
+        }
+        let Some(component) = surface.component(id) else {
+            return;
+        };
+        out.push(component.id.clone());
+        for child in component.children() {
+            walk(surface, child, seen, out);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let root_id = if surface.root_id.is_empty() {
+        "root"
+    } else {
+        surface.root_id.as_str()
+    };
+    walk(surface, root_id, &mut seen, &mut out);
+    for component in &surface.components {
+        if !seen.contains(&component.id) {
+            out.push(component.id.clone());
+        }
+    }
+    out
+}
+
 fn spec_from_component(component: &Component) -> Option<ExerciseSpec> {
     use ComponentSpec::*;
     match &component.kind {
@@ -4970,8 +5405,144 @@ fn tool_activity_label(tool: Option<&str>, writing: bool) -> (&'static str, Stri
     }
 }
 
-fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) -> AnyElement {
-    let (title, subtitle) = tool_activity_label(active_tool, writing);
+fn format_elapsed(duration: Duration) -> String {
+    let secs = duration.as_secs_f64();
+    if secs < 10.0 {
+        format!("{secs:.1}s")
+    } else if secs < 60.0 {
+        format!("{secs:.0}s")
+    } else {
+        let total = duration.as_secs();
+        format!("{}m {:02}s", total / 60, total % 60)
+    }
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+fn format_token_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn token_usage_summary(usage: &TokenUsage) -> String {
+    if !usage.reported() {
+        return if usage.requests > 0 {
+            "not reported".into()
+        } else {
+            "waiting…".into()
+        };
+    }
+    let mut parts = Vec::new();
+    match (usage.input_tokens, usage.output_tokens) {
+        (Some(input), Some(output)) => {
+            parts.push(format!("{} in", format_token_count(input)));
+            parts.push(format!("{} out", format_token_count(output)));
+        }
+        (Some(input), None) => parts.push(format!("{} in", format_token_count(input))),
+        (None, Some(output)) => parts.push(format!("{} out", format_token_count(output))),
+        (None, None) => {
+            if let Some(total) = usage.display_total() {
+                parts.push(format!("{} total", format_token_count(total)));
+            }
+        }
+    }
+    if let Some(cached) = usage.cached_input_tokens.filter(|cached| *cached > 0) {
+        parts.push(format!("{} cached", format_token_count(cached)));
+    }
+    if parts.is_empty() {
+        if let Some(total) = usage.display_total() {
+            parts.push(format!("{} total", format_token_count(total)));
+        }
+    }
+    parts.join(" · ")
+}
+
+fn waiting_metrics(usage: TokenUsage, tool_count: usize, elapsed: Duration) -> String {
+    let mut parts = vec![format!("worked {}", format_elapsed(elapsed))];
+    if tool_count > 0 {
+        parts.push(format!(
+            "{tool_count} tool{}",
+            if tool_count == 1 { "" } else { "s" }
+        ));
+    }
+    if usage.requests > 0 {
+        parts.push(format!(
+            "{} model call{}",
+            usage.requests,
+            if usage.requests == 1 { "" } else { "s" }
+        ));
+    }
+    if usage.reported() {
+        parts.push(token_usage_summary(&usage));
+    }
+    parts.join(" · ")
+}
+
+fn metric_chip(label: &'static str, value: String) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.0))
+        .rounded_md()
+        .bg(rgb(theme::SURFACE_RAISED))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .child(
+            div()
+                .text_size(px(8.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(value),
+        )
+        .into_any_element()
+}
+
+fn render_thinking_bubble(
+    phase: u64,
+    active_tool: Option<&str>,
+    writing: bool,
+    elapsed: Duration,
+    usage: TokenUsage,
+    tools: &[ToolActivity],
+) -> AnyElement {
+    let running_tool = tools
+        .iter()
+        .rev()
+        .find(|activity| activity.status == ToolStatus::Running);
+    let (title, subtitle) = if let Some(tool) = running_tool {
+        let subtitle = if tool.detail.is_empty() {
+            format!("{} · running", tool.name)
+        } else {
+            format!("{} · {}", tool.detail, tool.name)
+        };
+        (tool.label.clone(), subtitle)
+    } else {
+        let (title, subtitle) = tool_activity_label(active_tool, writing);
+        (title.to_string(), subtitle)
+    };
     let dots = (0..3usize).map(|i| {
         let wave = ((phase / 5) as usize + i) % 6;
         let color = match wave {
@@ -4981,6 +5552,178 @@ fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) 
         };
         div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(color))
     });
+    let running_count = tools
+        .iter()
+        .filter(|activity| activity.status == ToolStatus::Running)
+        .count();
+    let failed_count = tools
+        .iter()
+        .filter(|activity| activity.status == ToolStatus::Failed)
+        .count();
+    let model_calls = if usage.requests == 0 {
+        if writing || !tools.is_empty() {
+            "next call pending".to_string()
+        } else {
+            "requesting…".to_string()
+        }
+    } else {
+        format!(
+            "{} call{}",
+            usage.requests,
+            if usage.requests == 1 { "" } else { "s" }
+        )
+    };
+    let tools_summary = if tools.is_empty() {
+        "none yet".to_string()
+    } else {
+        let mut summary = format!(
+            "{} call{}",
+            tools.len(),
+            if tools.len() == 1 { "" } else { "s" }
+        );
+        if running_count > 0 {
+            summary.push_str(&format!(" · {running_count} running"));
+        }
+        if failed_count > 0 {
+            summary.push_str(&format!(" · {failed_count} failed"));
+        }
+        summary
+    };
+    let metrics = div()
+        .id("teacher-activity-metrics")
+        .debug_selector(|| "teacher-activity-metrics".into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_1()
+        .child(metric_chip("TIME", format_elapsed(elapsed)))
+        .child(metric_chip("MODEL", model_calls))
+        .child(metric_chip("TOKENS", token_usage_summary(&usage)))
+        .child(metric_chip("TOOLS", tools_summary));
+
+    let recent_start = tools.len().saturating_sub(3);
+    let recent = &tools[recent_start..];
+    let mut tool_rows: Vec<AnyElement> = Vec::new();
+    if recent_start > 0 {
+        tool_rows.push(
+            div()
+                .text_size(px(9.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(format!(
+                    "+ {} earlier tool call{}",
+                    recent_start,
+                    if recent_start == 1 { "" } else { "s" }
+                ))
+                .into_any_element(),
+        );
+    }
+    for tool in recent {
+        let (status_color, glyph) = match tool.status {
+            ToolStatus::Running => {
+                let color = if (phase / 8) % 2 == 0 {
+                    theme::ACCENT_BRIGHT
+                } else {
+                    theme::ACCENT
+                };
+                (color, "●")
+            }
+            ToolStatus::Done => (theme::SUCCESS, "✓"),
+            ToolStatus::Failed => (theme::DANGER, "✕"),
+        };
+        let trailing = match tool.status {
+            ToolStatus::Running => "running…".to_string(),
+            ToolStatus::Done => tool.duration_ms.map(format_duration_ms).unwrap_or_default(),
+            ToolStatus::Failed => match tool.duration_ms {
+                Some(ms) => format!("failed · {}", format_duration_ms(ms)),
+                None => "failed".to_string(),
+            },
+        };
+        let detail = if tool.status == ToolStatus::Failed {
+            tool.error
+                .clone()
+                .filter(|error| !error.is_empty())
+                .unwrap_or_else(|| tool.detail.clone())
+        } else {
+            tool.detail.clone()
+        };
+        tool_rows.push(
+            div()
+                .id(ElementId::from(format!("teacher-tool-{}", tool.call_id)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(rgb(status_color))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT))
+                                .child(tool.label.clone()),
+                        )
+                        .when(!detail.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .truncate()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(if tool.status == ToolStatus::Failed {
+                                        theme::DANGER
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    }))
+                                    .child(detail),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(9.0))
+                                .text_color(rgb(theme::TEXT_FAINT))
+                                .child(tool.name.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(9.0))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(trailing),
+                )
+                .into_any_element(),
+        );
+    }
+    if tools.is_empty() {
+        tool_rows.push(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(if writing {
+                    "Streaming the response…"
+                } else {
+                    "No tool calls yet — the model is deciding its next step."
+                })
+                .into_any_element(),
+        );
+    }
+
     div()
         .id("teacher-thinking-bubble")
         .debug_selector(|| "teacher-thinking-bubble".into())
@@ -5011,6 +5754,19 @@ fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) 
                         .px_2()
                         .py(px(1.0))
                         .rounded_full()
+                        .bg(rgb(theme::SURFACE_RAISED))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(format_elapsed(elapsed)),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py(px(1.0))
+                        .rounded_full()
                         .bg(rgb(theme::ACCENT_DIM))
                         .text_size(px(9.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -5025,14 +5781,12 @@ fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) 
                 .items_center()
                 .gap_2()
                 .child(
-                    div().flex().flex_row().items_center().gap(px(4.0)).child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .children(dots),
-                    ),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(dots),
                 )
                 .child(
                     div()
@@ -5047,6 +5801,19 @@ fn render_thinking_bubble(phase: u64, active_tool: Option<&str>, writing: bool) 
                 .text_size(px(11.0))
                 .text_color(rgb(theme::TEXT_SECONDARY))
                 .child(subtitle),
+        )
+        .child(metrics)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .bg(rgb(theme::SURFACE_RAISED))
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .children(tool_rows),
         )
         .into_any_element()
 }

@@ -115,6 +115,16 @@ pub fn maj7_dom7_exercise_spec() -> crate::teacher::exercise::ExerciseSpec {
 /// 2. React to the student's result, update the exercise to C7, await.
 /// 3. Praise completion and summarize the difference.
 #[cfg(any(test, feature = "sim"))]
+fn final_response_with_usage(input: u64, output: u64) -> rig_core::test_utils::MockStreamEvent {
+    rig_core::test_utils::MockStreamEvent::final_response(
+        rig_core::completion::Usage::new()
+            .input_tokens(input)
+            .output_tokens(output)
+            .total_tokens(input + output),
+    )
+}
+
+#[cfg(any(test, feature = "sim"))]
 pub fn acceptance_script() -> Vec<Vec<rig_core::test_utils::MockStreamEvent>> {
     use rig_core::test_utils::MockStreamEvent;
     use serde_json::json;
@@ -167,7 +177,7 @@ pub fn acceptance_script() -> Vec<Vec<rig_core::test_utils::MockStreamEvent>> {
             "await_interaction",
             json!({"exerciseId": "play-maj7", "timeoutSecs": 60}),
         ),
-        MockStreamEvent::final_response_with_default_usage(),
+        final_response_with_usage(1820, 240),
     ];
 
     let turn2 = vec![
@@ -226,14 +236,14 @@ pub fn acceptance_script() -> Vec<Vec<rig_core::test_utils::MockStreamEvent>> {
             "await_interaction",
             json!({"exerciseId": "play-dom7", "timeoutSecs": 60}),
         ),
-        MockStreamEvent::final_response_with_default_usage(),
+        final_response_with_usage(760, 170),
     ];
 
     let turn3 = vec![
         MockStreamEvent::text(
             "That's it! Here's the one-semitone difference:\n\n- **Cmaj7** has **B natural** — a *major seventh* above C.\n- **C7** has **B♭** — a *minor seventh* above C.\n\nThat's why `C7 → F` pulls so strongly: the B♭ wants to resolve down to A.\n\n> Cmaj7 feels settled; C7 wants to move.",
         ),
-        MockStreamEvent::final_response_with_default_usage(),
+        final_response_with_usage(940, 210),
     ];
 
     vec![turn1, turn2, turn3]
