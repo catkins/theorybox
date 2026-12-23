@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_kit::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::audio;
 use crate::chord_builder::{voiced_midi, QUALITIES};

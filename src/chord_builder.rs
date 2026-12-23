@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_kit::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::audio;
 use crate::exercise::{action_button, feedback_panel, page_header, piano_card, section_label};

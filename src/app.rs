@@ -3,7 +3,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use gpui::{
+use gpui_kit::{
     canvas, div, point, prelude::*, px, rgb, ClickEvent, Context, ElementId, Entity, FocusHandle,
     FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, PathBuilder, Render, Window,
 };
@@ -965,63 +965,73 @@ impl TheoryBox {
 
         div()
             .id("sidebar")
-            .overflow_y_scroll()
             .w(px(300.0))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
             .gap_3()
-            .px_4()
-            .pb_4()
-            .pt(px(6.0))
             .bg(rgb(theme::SIDEBAR_BG))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
             // Brand row doubles as the draggable window handle; the traffic
-            // lights sit to its left in the sidebar padding.
+            // lights sit to its left in the sidebar padding. Keep it outside
+            // the scroll region so the window can always be moved.
+            .child(
+                div().px_4().pt(px(6.0)).flex_none().child(
+                    div()
+                        .id("sidebar-brand")
+                        .debug_selector(|| "sidebar-brand".to_string())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .pl(px(72.0))
+                        .on_mouse_down(MouseButton::Left, |event, window, _| {
+                            if event.click_count == 2 {
+                                window.titlebar_double_click();
+                            } else {
+                                window.start_window_move();
+                            }
+                        })
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(theme::ACCENT_SOFT))
+                                .border_1()
+                                .border_color(rgb(theme::ACCENT))
+                                .text_sm()
+                                .text_color(rgb(theme::ACCENT_BRIGHT))
+                                .child("♪"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT))
+                                .child("TheoryBox"),
+                        ),
+                ),
+            )
             .child(
                 div()
-                    .id("sidebar-brand")
-                    .debug_selector(|| "sidebar-brand".to_string())
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .pl(px(72.0))
-                    .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        } else {
-                            window.start_window_move();
-                        }
-                    })
+                    .flex_col()
+                    .gap_3()
+                    .px_4()
+                    .pb_4()
+                    // Mode
                     .child(
-                        div()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(theme::ACCENT_SOFT))
-                            .border_1()
-                            .border_color(rgb(theme::ACCENT))
-                            .text_sm()
-                            .text_color(rgb(theme::ACCENT_BRIGHT))
-                            .child("♪"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
-                            .child("TheoryBox"),
-                    ),
-            )
-            // Mode
-            .child(
                 div()
                     .flex()
                     .flex_col()
@@ -1307,6 +1317,7 @@ impl TheoryBox {
                                 }
                             }),
                     ),
+                )
             )
     }
 }
@@ -1329,7 +1340,7 @@ fn synth_pill<F>(
     on_click: F,
 ) -> impl IntoElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
     div()
         .id(id)
@@ -1378,7 +1389,7 @@ fn synth_tone_step<F>(
     on_click: F,
 ) -> impl IntoElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
     div()
         .id(id)

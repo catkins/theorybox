@@ -1,6 +1,6 @@
 # TheoryBox
 
-A little music theory trainer for macOS, built in Rust on [gpui](https://gpui.rs) (Zed's GPU-accelerated UI framework).
+A little music theory trainer for macOS, built in Rust on [gpui-kit](https://gpui-kit.com) (the Longbridge component/base framework on Zed's [gpui](https://gpui.rs) GPU-accelerated UI framework).
 
 Pick a key, pick a chord progression, and play each seventh chord in order on a MIDI keyboard — or right on the on-screen piano. TheoryBox listens to note events, confirms each chord as you complete its tones, and guides you with live feedback. There's also a **Scales & Modes** module: choose a root and a scale, then play its notes in order from root to octave.
 
@@ -41,15 +41,15 @@ Rendered by the app's offscreen simulator (`scripts/simulate.sh`):
 - **MIDI input** — CoreMIDI ports via `midir` with a robust MIDI byte parser (running status, 1- and 2-byte channel messages, system common/realtime bytes), plus raw USB MIDI device detection and hotplug handling via `nusb`. Ports are polled every 2 seconds; click a port to connect or disconnect.
 - **Works without hardware** — a clickable 2-octave on-screen piano and a computer-keyboard piano layout (`A W S E D F T G Y H U J K O L P ;` for C4–E5).
 - **Keyboard shortcuts** — every action button shows its key: `R` hears/replays the current clip in Chord Builder/Intervals/Roman/Ear Training, `I` toggles Chord Builder inversions, and `N` advances the exercise (new key/root/chord/interval/numeral/question/exercise/random Tonnetz triad, or Next degree in Scales' Degree finder). In **Tonnetz**, `P` / `L` / `R` apply parallel / leading-tone / relative transforms (`P`/`L`/`R` are reserved there instead of playing piano notes). `1`–`8` pick a progression in Chord Progressions, `1`–`9` pick a scale in Scales & Modes, `1`–`3` pick a Voice Leading progression, and `1`–`4` answer an Ear Training multiple-choice question. `M` toggles Major/Minor on the same tonic. `A`–`;` play notes (with synth audio). `⌘Q` quits.
-- **Integrated window chrome** — no native titlebar strip and no extra header row: content starts near the top of the window (14 px page top padding), while the traffic lights sit directly over the sidebar's compact TheoryBox brand row. That brand row is the drag handle and supports double-click titlebar actions.
+- **Integrated window chrome** — no native titlebar strip and no extra header row: content starts near the top of the window (14 px page top padding), while the traffic lights sit directly over the sidebar's compact TheoryBox brand row. That brand row is fixed outside the sidebar's scroll region and is the drag handle, supporting double-click titlebar actions.
 - **Resilient** — if MIDI isn't available the app still runs with the on-screen piano; stopping or losing a MIDI port releases any held notes so nothing gets stuck.
 
 ## Requirements
 
-- macOS (gpui's Apple backend; the code is structured so other gpui platforms could be added).
+- macOS (gpui-kit's Apple gpui platform backend; the code is structured so other gpui platforms could be added).
 - Rust **1.100.1** (pinned in `mise.toml`; gpui 0.3's macros use `str::trim_prefix_suffix`, stabilized in 1.100).
 
-The build uses gpui's `runtime_shaders` feature, which compiles Metal shaders at runtime, so no full Xcode Metal toolchain is needed at build time. The `font-kit` feature on `gpui_platform` is also required — without it gpui's macOS backend falls back to a no-op text system and renders no text.
+The app depends on `gpui-kit = "1.1.0"` alone for GPUI (imports use `gpui_kit::*`). Its default features enable `runtime_shaders` on `gpui_platform`, so Metal shaders compile at runtime and no full Xcode Metal toolchain is needed, and `font-kit`, required for text rendering on macOS. `main.rs` bootstraps with `gpui_kit::application().with_assets(gpui_kit::assets::Assets)`, calls `gpui_kit::init(cx)`, and opens the window through `gpui_kit::open_window`, which wraps the app view in `gpui_kit::base::Root`.
 
 ## Running
 
@@ -97,7 +97,7 @@ scripts/simulate.sh                     # full offscreen E2E run, writes PNGs to
 cargo run --features sim -- --sim out   # same, custom output directory
 ```
 
-The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real `TheoryBox` view inside gpui's `VisualTestAppContext` with offscreen Metal rendering and a deterministic scheduler. It drives a complete session with real events:
+The simulator (`src/sim.rs`, enabled by the `sim` cargo feature) boots the real `TheoryBox` view inside gpui's `VisualTestAppContext` under `gpui_kit::init` and `gpui_kit::base::Root` with offscreen Metal rendering and a deterministic scheduler. It drives a complete session with real events:
 
 - synthetic MIDI note-on/note-off events through the chord-progression trainer, **Chord Builder** (inversions + bass validation), **Intervals**, **Roman Numerals**, **Voice Leading** (smooth and rejected motion), and Ear Training **Playback**,
 - real mouse-down/up clicks on piano keys located from the painted scene (white key C4 and black key Db4 — including a regression check that the black key occludes the white key underneath it),
@@ -111,7 +111,7 @@ It needs no visible window, screen-recording permission, or accessibility permis
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.rs` | Window setup, global quit action, `--sim` entry point |
+| `src/main.rs` | gpui-kit bootstrap (`application` + assets, `init`, `open_window`/Root), window setup, global quit action, `--sim` entry point |
 | `src/app.rs` | Root view: mode navigation, sidebar (MIDI ports, USB hardware), keyboard routing, background MIDI/USB tasks |
 | `src/chords.rs` | Chord-progression trainer state machine, chord matching/live hints, key/progression controls |
 | `src/circle.rs` | Shared interactive circle-of-fifths widget (large and compact styles) |
@@ -140,4 +140,4 @@ Background work runs on gpui's async runtime: a USB scan + hotplug watcher, a 2-
 - Computer/on-screen note audio uses fixed-length synthesized envelopes (not sampled piano, and not held until key-up); MIDI hardware uses its own sound. Shortcuts are not remappable yet.
 - Scale detection matches pitch classes in order (any octave) rather than enforcing a specific register.
 - Minor uses natural-minor scale notes with harmonic-minor `V7`. Staff/chord/scale spelling is properly diatonic and may show double accidentals in extreme keys (e.g. `F##` in G# harmonic minor); the on-screen piano labels use a single-accidental lookup table.
-- macOS only for now (gpui_platform Apple backend).
+- macOS only for now (gpui-kit / gpui_platform Apple backend).

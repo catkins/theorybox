@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_kit::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::circle;
 use crate::exercise::shortcut_badge;

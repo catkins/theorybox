@@ -5,7 +5,7 @@ description: Boot TheoryBox and simulate it end to end offscreen without human i
 
 # TheoryBox simulator
 
-TheoryBox is a macOS gpui 0.3 app. You can verify UI and behavior without a visible window, screen-recording permission, or accessibility access by running the built-in offscreen simulator.
+TheoryBox is a macOS gpui-kit 1.1.0 (gpui 0.3) app. You can verify UI and behavior without a visible window, screen-recording permission, or accessibility access by running the built-in offscreen simulator.
 
 ## Commands
 
@@ -43,8 +43,7 @@ If you add a new clickable visual element that should be tested by real clicks, 
 
 ## Gotchas
 
-- `gpui_platform` must keep the `font-kit` feature enabled. Without it macOS uses a no-op text system and every screenshot has zero text.
-- Keep `runtime_shaders` enabled; otherwise gpui's build script invokes `xcrun metal`, which isn't available with only Command Line Tools.
+- The app uses `gpui-kit` defaults that enable `font-kit` and `runtime_shaders` on `gpui_platform`; keep those features on (don't depend directly on `gpui_platform` or disable gpui-kit defaults). Without `font-kit`, macOS text is a no-op and every screenshot has zero text; without `runtime_shaders`, gpui's build script invokes `xcrun metal`, which isn't available with only Command Line Tools.
 - The staff uses the bundled Bravura-derived font via `staff::load_fonts`; the simulator calls it before opening the window. If notation glyphs render as tofu, check that font registration happened and that `TheoryBoxNotation.otf` includes the `m` mapping added by `scripts/prepare_notation_font.py`.
 - Requires Rust 1.100.1 (`mise.toml`) for gpui 0.3 macros.
 - The simulator is compiled only with `--features sim` on macOS. Normal `cargo run` launches the real app (no `--sim` handling).

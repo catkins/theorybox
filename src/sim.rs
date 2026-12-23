@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure, Result};
-use gpui::{
+use gpui_kit::{
     point, px, rgb, size, AnyWindowHandle, AppContext, Entity, Hsla, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, Pixels, Point, VisualTestAppContext,
 };
@@ -63,13 +63,23 @@ struct Sim {
 impl Sim {
     fn new(out_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(out_dir)?;
-        let platform = gpui_platform::current_platform(false);
+        let platform = gpui_kit::platform::current_platform(false);
         let mut cx = VisualTestAppContext::new(platform);
-        cx.update(|app| staff::load_fonts(app));
-        let window = cx.open_offscreen_window(size(px(1200.0), px(860.0)), |_, cx| {
-            cx.new(TheoryBox::new_sim)
+        cx.update(|app| {
+            gpui_kit::init(app);
+            staff::load_fonts(app);
+        });
+        let view_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = view_slot.clone();
+        let window = cx.open_offscreen_window(size(px(1200.0), px(860.0)), move |window, cx| {
+            let view = cx.new(TheoryBox::new_sim);
+            *slot.borrow_mut() = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         })?;
-        let root = window.root(&mut cx)?;
+        let root = view_slot
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| anyhow!("window build closure did not create TheoryBox"))?;
         let chords = cx.update(|app| root.read(app).chord_trainer());
         let scales = cx.update(|app| root.read(app).scales());
         let builder = cx.update(|app| root.read(app).chord_builder());
@@ -109,7 +119,7 @@ impl Sim {
 
     fn update_chords(
         &mut self,
-        f: impl FnOnce(&mut ChordTrainer, &mut gpui::Context<ChordTrainer>),
+        f: impl FnOnce(&mut ChordTrainer, &mut gpui_kit::Context<ChordTrainer>),
     ) {
         self.chords.update(&mut self.cx, |chords, cx| {
             f(chords, cx);
@@ -152,7 +162,7 @@ impl Sim {
 
     fn update_scales(
         &mut self,
-        f: impl FnOnce(&mut ScalesTraining, &mut gpui::Context<ScalesTraining>),
+        f: impl FnOnce(&mut ScalesTraining, &mut gpui_kit::Context<ScalesTraining>),
     ) {
         self.scales.update(&mut self.cx, |scales, cx| {
             f(scales, cx);
@@ -172,7 +182,7 @@ impl Sim {
 
     fn update_builder(
         &mut self,
-        f: impl FnOnce(&mut ChordBuilder, &mut gpui::Context<ChordBuilder>),
+        f: impl FnOnce(&mut ChordBuilder, &mut gpui_kit::Context<ChordBuilder>),
     ) {
         self.builder.update(&mut self.cx, |v, cx| {
             f(v, cx);
@@ -192,7 +202,7 @@ impl Sim {
 
     fn update_intervals(
         &mut self,
-        f: impl FnOnce(&mut IntervalTrainer, &mut gpui::Context<IntervalTrainer>),
+        f: impl FnOnce(&mut IntervalTrainer, &mut gpui_kit::Context<IntervalTrainer>),
     ) {
         self.intervals.update(&mut self.cx, |v, cx| {
             f(v, cx);
@@ -212,7 +222,7 @@ impl Sim {
 
     fn update_roman(
         &mut self,
-        f: impl FnOnce(&mut RomanTrainer, &mut gpui::Context<RomanTrainer>),
+        f: impl FnOnce(&mut RomanTrainer, &mut gpui_kit::Context<RomanTrainer>),
     ) {
         self.roman.update(&mut self.cx, |v, cx| {
             f(v, cx);
@@ -230,7 +240,10 @@ impl Sim {
         self.update_roman(|v, cx| v.handle_midi_event(event, cx));
     }
 
-    fn update_ear(&mut self, f: impl FnOnce(&mut EarTraining, &mut gpui::Context<EarTraining>)) {
+    fn update_ear(
+        &mut self,
+        f: impl FnOnce(&mut EarTraining, &mut gpui_kit::Context<EarTraining>),
+    ) {
         self.ear.update(&mut self.cx, |v, cx| {
             f(v, cx);
             cx.notify();
@@ -249,7 +262,7 @@ impl Sim {
 
     fn update_voice(
         &mut self,
-        f: impl FnOnce(&mut VoiceLeading, &mut gpui::Context<VoiceLeading>),
+        f: impl FnOnce(&mut VoiceLeading, &mut gpui_kit::Context<VoiceLeading>),
     ) {
         self.voice.update(&mut self.cx, |v, cx| {
             f(v, cx);
@@ -269,7 +282,7 @@ impl Sim {
 
     fn update_tonnetz(
         &mut self,
-        f: impl FnOnce(&mut TonnetzTrainer, &mut gpui::Context<TonnetzTrainer>),
+        f: impl FnOnce(&mut TonnetzTrainer, &mut gpui_kit::Context<TonnetzTrainer>),
     ) {
         self.tonnetz.update(&mut self.cx, |v, cx| {
             f(v, cx);

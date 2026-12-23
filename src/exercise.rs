@@ -1,6 +1,6 @@
 //! Shared UI building blocks for the exercise modules.
 
-use gpui::{
+use gpui_kit::{
     div, prelude::*, px, rgb, ClickEvent, Context, ElementId, FontWeight, SharedString, Window,
 };
 
@@ -189,7 +189,7 @@ pub fn pill<F>(
     on_click: F,
 ) -> impl IntoElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
     div()
         .id(id)
@@ -256,7 +256,7 @@ pub fn action_button<F>(
     on_click: F,
 ) -> impl IntoElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    F: Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 {
     div()
         .id(id)

@@ -4,13 +4,13 @@
 //! bottom line) and painted with absolutely-positioned elements, so the
 //! staves stay crisp and responsive without any external font or SVG assets.
 
-use gpui::{div, prelude::*, px, relative, rgb, rgba, AnyElement, FontWeight};
+use gpui_kit::{div, prelude::*, px, relative, rgb, rgba, AnyElement, FontWeight};
 
 use crate::theme;
 use crate::theory::Chord;
 
 /// Register the bundled Bravura SMuFL music engraving font with gpui.
-pub fn load_fonts(cx: &gpui::App) {
+pub fn load_fonts(cx: &gpui_kit::App) {
     let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
         &include_bytes!("../assets/fonts/TheoryBoxNotation.otf")[..],
     )]);

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton};
+use gpui_kit::{div, prelude::*, px, relative, rgb, Context, FontWeight, MouseButton};
 
 use crate::midi::MidiEvent;
 use crate::theme;

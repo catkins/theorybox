@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, rgb, Context, FontWeight, Window};
+use gpui_kit::{div, prelude::*, px, rgb, Context, FontWeight, Window};
 
 use crate::audio;
 use crate::exercise::{action_button, feedback_panel, page_header, piano_card, section_label};
@@ -287,7 +287,7 @@ impl RomanTrainer {
                     )),
             );
 
-        let stave: gpui::AnyElement = if solved {
+        let stave: gpui_kit::AnyElement = if solved {
             let staff_chord = StaffChord {
                 roman: chord.roman.clone(),
                 name: chord.name.clone(),

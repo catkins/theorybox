@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{
+use gpui_kit::{
     canvas, div, point, prelude::*, px, rgb, Bounds, Context, FontWeight, MouseButton, PathBuilder,
     Pixels, Window,
 };
@@ -999,9 +999,9 @@ impl TonnetzTrainer {
 
 fn triangle_path(
     triangle: &LatticeTriangle,
-    ox: gpui::Pixels,
-    oy: gpui::Pixels,
-) -> Option<gpui::Path> {
+    ox: gpui_kit::Pixels,
+    oy: gpui_kit::Pixels,
+) -> Option<gpui_kit::Path> {
     let mut builder = PathBuilder::fill();
     builder.move_to(point(
         ox + px(triangle.vertices[0].0),
@@ -1021,9 +1021,9 @@ fn triangle_path(
 
 fn triangle_outline(
     triangle: &LatticeTriangle,
-    ox: gpui::Pixels,
-    oy: gpui::Pixels,
-) -> Option<gpui::Path> {
+    ox: gpui_kit::Pixels,
+    oy: gpui_kit::Pixels,
+) -> Option<gpui_kit::Path> {
     let mut builder = PathBuilder::stroke(px(1.25));
     builder.move_to(point(
         ox + px(triangle.vertices[0].0),
@@ -1041,7 +1041,7 @@ fn triangle_outline(
     builder.build().ok()
 }
 
-impl gpui::Render for TonnetzTrainer {
+impl gpui_kit::Render for TonnetzTrainer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_content(cx)
     }

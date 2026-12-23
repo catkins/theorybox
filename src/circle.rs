@@ -1,6 +1,6 @@
 //! Shared interactive circle-of-fifths root/key picker.
 
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, FontWeight};
+use gpui_kit::{div, prelude::*, px, rgb, AnyElement, Context, FontWeight};
 
 use crate::theme;
 use crate::theory::{CIRCLE_OF_FIFTHS, FLAT_NAMES, SHARP_NAMES};

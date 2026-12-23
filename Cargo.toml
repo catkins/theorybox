@@ -4,8 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
+gpui-kit = "1.1.0"
 midir = "0.11"
 nusb = "0.2"
 anyhow = "1"
@@ -15,7 +14,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 cpal = "0.18.2"
 
 [features]
-sim = ["gpui/test-support", "gpui_platform/test-support"]
+sim = ["gpui-kit/test-support"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
