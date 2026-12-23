@@ -1318,46 +1318,40 @@ impl TheoryBox {
                         )
                     }),
             )
-            // USB hardware
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(section_label("USB HARDWARE"))
-                    .when(!self.usb_devices.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .children(usb_rows),
-                        )
-                    })
-                    .when(self.usb_devices.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .rounded_lg()
-                                .bg(rgb(theme::SURFACE_RAISED))
-                                .border_1()
-                                .border_color(rgb(theme::BORDER))
-                                .text_sm()
-                                .text_color(rgb(theme::TEXT_SECONDARY))
-                                .child("No USB MIDI devices detected"),
-                        )
-                    })
-                    .when_some(self.usb_error.clone(), |this, error| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .rounded_lg()
-                                .bg(rgb(theme::DANGER_DIM))
-                                .text_size(px(11.0))
-                                .text_color(rgb(theme::DANGER))
-                                .child(error),
-                        )
-                    }),
+            // USB hardware — only shown when devices are present or an
+            // error needs attention; the empty state is redundant with the
+            // MIDI INPUT section above.
+            .when(
+                !self.usb_devices.is_empty() || self.usb_error.is_some(),
+                |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(section_label("USB HARDWARE"))
+                            .when(!self.usb_devices.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .children(usb_rows),
+                                )
+                            })
+                            .when_some(self.usb_error.clone(), |this, error| {
+                                this.child(
+                                    div()
+                                        .p_3()
+                                        .rounded_lg()
+                                        .bg(rgb(theme::DANGER_DIM))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(theme::DANGER))
+                                        .child(error),
+                                )
+                            }),
+                    )
+                },
             )
             .child(div().flex_1())
             .child(scope)
